@@ -10,6 +10,20 @@ namespace profiling=tempest_native::profiling;
 #include <cstring>
 #include <stdexcept>
 
+#include "gpu_shader.h"
+#ifdef __APPLE__
+#include "shaders/ycc_fade.msl.h"
+#include "shaders/ycc_in.msl.h"
+#include "shaders/ycc_out.msl.h"
+#include "shaders/ycc_ripple.msl.h"
+#include "shaders/ycc_ring.msl.h"
+#include "shaders/ycc_number.msl.h"
+#include "shaders/ycc_web.msl.h"
+#include "shaders/ycc_disc.msl.h"
+#include "shaders/ycc_vector.msl.h"
+#include "shaders/ycc_plane_z.msl.h"
+#include "shaders/ycc_temporal.msl.h"
+#else
 #include "shaders/ycc_fade.dxil.h"
 #include "shaders/ycc_in.dxil.h"
 #include "shaders/ycc_out.dxil.h"
@@ -21,6 +35,7 @@ namespace profiling=tempest_native::profiling;
 #include "shaders/ycc_vector.dxil.h"
 #include "shaders/ycc_plane_z.dxil.h"
 #include "shaders/ycc_temporal.dxil.h"
+#endif
 
 namespace t3knative {
 
@@ -172,15 +187,7 @@ SDL_GPURenderState* g_out = nullptr;    // YCrCb -> RGB
 SDL_GPURenderState* g_in = nullptr;     // RGB -> YCrCb
 
 SDL_GPURenderState* MakeState(SDL_Renderer* r, const unsigned char* code, size_t size, int uniforms, SDL_GPUShader** sh) {
-  SDL_GPUShaderCreateInfo info{};
-  info.code = code;
-  info.code_size = size;
-  info.entrypoint = "main";
-  info.format = SDL_GPU_SHADERFORMAT_DXIL;
-  info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  info.num_samplers = 1;
-  info.num_uniform_buffers = uint32_t(uniforms);
-  if (!(*sh = SDL_CreateGPUShader(g_device, &info))) return nullptr;
+  if (!(*sh = gpu_shader::CreateFragmentShader(g_device, code, size, 1, uint32_t(uniforms)))) return nullptr;
   SDL_GPURenderStateCreateInfo state{};
   state.fragment_shader = *sh;
   return SDL_CreateGPURenderState(r, &state);
@@ -2058,7 +2065,7 @@ SDL_Renderer* CreateRenderer(SDL_Window* window) {
   SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
   const char* name = SDL_getenv("T3K_RENDERER");   // tests: another renderer (direct3d11, ...)
   SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, name ? name : "gpu");
-  SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN, true);
+  gpu_shader::EnableRendererShaders(props);
   SDL_Renderer* r = SDL_CreateRendererWithProperties(props);
   SDL_DestroyProperties(props);
   if (!r) r = SDL_CreateRenderer(window, nullptr);
@@ -2091,22 +2098,20 @@ bool InitPipeline(SDL_Renderer* ren) {
   g_ycc = false;
   if (SDL_getenv("T3K_NATIVE_RGB")) return false;   // tests: the old RGB path
   g_device = SDL_GetGPURendererDevice(ren);
-  if (!g_device || !(SDL_GetGPUShaderFormats(g_device) & SDL_GPU_SHADERFORMAT_DXIL)) return false;
-  g_fade = MakeState(ren, k_ycc_fade_dxil, sizeof(k_ycc_fade_dxil), 1, &g_shader[0]);
-  g_out = MakeState(ren, k_ycc_out_dxil, sizeof(k_ycc_out_dxil), 0, &g_shader[1]);
-  g_in = MakeState(ren, k_ycc_in_dxil, sizeof(k_ycc_in_dxil), 0, &g_shader[2]);
-  g_ripple = MakeState(ren, k_ycc_ripple_dxil, sizeof(k_ycc_ripple_dxil), 1, &g_shader[3]);
-  g_ring = MakeState(ren, k_ycc_ring_dxil, sizeof(k_ycc_ring_dxil), 1, &g_shader[4]);
-  g_number=MakeState(ren,k_ycc_number_dxil,sizeof(k_ycc_number_dxil),1,&g_shader[5]);
-  g_web=MakeState(ren,k_ycc_web_dxil,sizeof(k_ycc_web_dxil),1,&g_shader[6]);
-  g_disc=MakeState(ren,k_ycc_disc_dxil,sizeof(k_ycc_disc_dxil),0,&g_shader[8]);
-  g_vector=MakeState(ren,k_ycc_vector_dxil,sizeof(k_ycc_vector_dxil),1,&g_shader[9]);
+  if (!gpu_shader::SupportsShaders(g_device)) return false;
+  g_fade = MakeState(ren, GPU_SHADER_BYTES(ycc_fade), 1, &g_shader[0]);
+  g_out = MakeState(ren, GPU_SHADER_BYTES(ycc_out), 0, &g_shader[1]);
+  g_in = MakeState(ren, GPU_SHADER_BYTES(ycc_in), 0, &g_shader[2]);
+  g_ripple = MakeState(ren, GPU_SHADER_BYTES(ycc_ripple), 1, &g_shader[3]);
+  g_ring = MakeState(ren, GPU_SHADER_BYTES(ycc_ring), 1, &g_shader[4]);
+  g_number=MakeState(ren,GPU_SHADER_BYTES(ycc_number),1,&g_shader[5]);
+  g_web=MakeState(ren,GPU_SHADER_BYTES(ycc_web),1,&g_shader[6]);
+  g_disc=MakeState(ren,GPU_SHADER_BYTES(ycc_disc),0,&g_shader[8]);
+  g_vector=MakeState(ren,GPU_SHADER_BYTES(ycc_vector),1,&g_shader[9]);
   g_vectorTexture=SDL_CreateTexture(ren,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,1,1);
   if(g_vectorTexture){uint32_t white=0xFFFFFFFF;SDL_UpdateTexture(g_vectorTexture,nullptr,&white,4);SDL_SetTextureBlendMode(g_vectorTexture,SDL_BLENDMODE_BLEND);}
-  g_planeZ=MakeState(ren,k_ycc_plane_z_dxil,sizeof(k_ycc_plane_z_dxil),1,&g_shader[10]);
-  SDL_GPUShaderCreateInfo temporal{};temporal.code=k_ycc_temporal_dxil;temporal.code_size=sizeof(k_ycc_temporal_dxil);
-  temporal.entrypoint="main";temporal.format=SDL_GPU_SHADERFORMAT_DXIL;temporal.stage=SDL_GPU_SHADERSTAGE_FRAGMENT;temporal.num_samplers=2;temporal.num_uniform_buffers=1;
-  g_shader[7]=SDL_CreateGPUShader(g_device,&temporal);
+  g_planeZ=MakeState(ren,GPU_SHADER_BYTES(ycc_plane_z),1,&g_shader[10]);
+  g_shader[7]=gpu_shader::CreateFragmentShader(g_device,GPU_SHADER_BYTES(ycc_temporal),2,1);
   SDL_GPUSamplerCreateInfo sampler{};sampler.min_filter=sampler.mag_filter=SDL_GPU_FILTER_NEAREST;
   sampler.address_mode_u=sampler.address_mode_v=sampler.address_mode_w=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
   g_temporalSampler=SDL_CreateGPUSampler(g_device,&sampler);

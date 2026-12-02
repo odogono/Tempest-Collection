@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 
+#include "gpu_shader.h"
 #include "settings.h"
 
 #define LOG(...) SDL_Log(__VA_ARGS__)
@@ -14,12 +15,21 @@
 namespace crt {
 namespace {
 
+#ifdef __APPLE__
+#include "shaders/crt.msl.h"
+#include "shaders/glow.msl.h"
+#include "shaders/psy_trail.msl.h"
+#include "shaders/psy_mix.msl.h"
+#include "shaders/scar.msl.h"
+#include "shaders/m7.msl.h"
+#else
 #include "shaders/crt.dxil.h"
 #include "shaders/glow.dxil.h"
 #include "shaders/psy_trail.dxil.h"
 #include "shaders/psy_mix.dxil.h"
 #include "shaders/scar.dxil.h"
 #include "shaders/m7.dxil.h"
+#endif
 
 // The shader's cbuffer (six float4s, see crt.frag.hlsl).
 struct Params {
@@ -108,14 +118,8 @@ bool MakeGlow(SDL_Renderer* r) {
   si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
   g_sampler = SDL_CreateGPUSampler(g_device, &si);
   if (!g_sampler) return false;
-  SDL_GPUShaderCreateInfo info{};
-  info.code = k_glow_dxil;
-  info.code_size = sizeof(k_glow_dxil);
-  info.entrypoint = "main";
-  info.format = SDL_GPU_SHADERFORMAT_DXIL;
-  info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  info.num_samplers = 1;
-  if (!(g_lin_shader = SDL_CreateGPUShader(g_device, &info))) return false;
+  g_lin_shader = gpu_shader::CreateFragmentShader(g_device, GPU_SHADER_BYTES(glow), 1);
+  if (!g_lin_shader) return false;
   SDL_GPURenderStateCreateInfo state{};
   state.fragment_shader = g_lin_shader;
   g_lin_state = SDL_CreateGPURenderState(r, &state);
@@ -129,15 +133,7 @@ SDL_GPUTexture* GpuTexture(SDL_Texture* t) {
 
 // A fragment shader taking the drawn texture + g_cur (and uniforms), as a render state.
 SDL_GPURenderState* PsyState(SDL_Renderer* r, const unsigned char* code, size_t size, SDL_GPUShader** shader) {
-  SDL_GPUShaderCreateInfo info{};
-  info.code = code;
-  info.code_size = size;
-  info.entrypoint = "main";
-  info.format = SDL_GPU_SHADERFORMAT_DXIL;
-  info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  info.num_samplers = 2;
-  info.num_uniform_buffers = 1;
-  if (!(*shader = SDL_CreateGPUShader(g_device, &info))) return nullptr;
+  if (!(*shader = gpu_shader::CreateFragmentShader(g_device, code, size, 2, 1))) return nullptr;
   SDL_GPUTextureSamplerBinding bind{GpuTexture(g_cur), g_sampler};
   SDL_GPURenderStateCreateInfo state{};
   state.fragment_shader = *shader;
@@ -151,8 +147,8 @@ bool MakePsy(SDL_Renderer* r) {
   SDL_SetTextureBlendMode(g_cur, SDL_BLENDMODE_NONE);
   for (SDL_Texture** t : {&g_trail[0], &g_trail[1], &g_out})
     if (!(*t = GlowTexture(r, kPsyW, kPsyH))) return false;
-  g_trail_state = PsyState(r, k_psy_trail_dxil, sizeof(k_psy_trail_dxil), &g_trail_shader);
-  g_mix_state = PsyState(r, k_psy_mix_dxil, sizeof(k_psy_mix_dxil), &g_mix_shader);
+  g_trail_state = PsyState(r, GPU_SHADER_BYTES(psy_trail), &g_trail_shader);
+  g_mix_state = PsyState(r, GPU_SHADER_BYTES(psy_mix), &g_mix_shader);
   return g_trail_state && g_mix_state;
 }
 
@@ -289,7 +285,7 @@ SDL_Renderer* CreateRenderer(SDL_Window* window) {
   SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
   const char* name = SDL_getenv("T2K_RENDERER");  // tests: another renderer (direct3d11, ...)
   SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, name ? name : "gpu");
-  SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN, true);
+  gpu_shader::EnableRendererShaders(props);
   SDL_Renderer* r = SDL_CreateRendererWithProperties(props);
   SDL_DestroyProperties(props);
   if (!r) {
@@ -303,19 +299,11 @@ SDL_Renderer* CreateRenderer(SDL_Window* window) {
 bool Init(SDL_Renderer* renderer) {
   g_device = SDL_GetGPURendererDevice(renderer);
   if (!g_device) return false;
-  if (!(SDL_GetGPUShaderFormats(g_device) & SDL_GPU_SHADERFORMAT_DXIL)) {
-    LOG("crt: the GPU device takes no DXIL");
+  if (!gpu_shader::SupportsShaders(g_device)) {
+    LOG("crt: the GPU device takes no %s", gpu_shader::kFormatName);
     return false;
   }
-  SDL_GPUShaderCreateInfo info{};
-  info.code = k_crt_dxil;
-  info.code_size = sizeof(k_crt_dxil);
-  info.entrypoint = "main";
-  info.format = SDL_GPU_SHADERFORMAT_DXIL;
-  info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  info.num_samplers = 1 + (kLevels - 1);
-  info.num_uniform_buffers = 1;
-  g_shader = SDL_CreateGPUShader(g_device, &info);
+  g_shader = gpu_shader::CreateFragmentShader(g_device, GPU_SHADER_BYTES(crt), 1 + (kLevels - 1), 1);
   if (!g_shader) {
     LOG("crt: shader: %s", SDL_GetError());
     return false;
@@ -353,24 +341,13 @@ bool Init(SDL_Renderer* renderer) {
                                  ? "in float"
                                  : "in 8 bits");
   {
-    SDL_GPUShaderCreateInfo si{};
-    si.code = k_scar_dxil;
-    si.code_size = sizeof(k_scar_dxil);
-    si.entrypoint = "main";
-    si.format = SDL_GPU_SHADERFORMAT_DXIL;
-    si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    si.num_samplers = 1;
-    si.num_uniform_buffers = 1;
-    if ((g_scar_shader = SDL_CreateGPUShader(g_device, &si))) {
+    if ((g_scar_shader = gpu_shader::CreateFragmentShader(g_device, GPU_SHADER_BYTES(scar), 1, 1))) {
       SDL_GPURenderStateCreateInfo st{};
       st.fragment_shader = g_scar_shader;
       g_scar_state = SDL_CreateGPURenderState(renderer, &st);
     }
     if (!g_scar_state) LOG("scar shader: %s", SDL_GetError());
-    si.code = k_m7_dxil;
-    si.code_size = sizeof(k_m7_dxil);
-    si.num_uniform_buffers = 0;
-    if ((g_m7_shader = SDL_CreateGPUShader(g_device, &si))) {
+    if ((g_m7_shader = gpu_shader::CreateFragmentShader(g_device, GPU_SHADER_BYTES(m7), 1, 0))) {
       SDL_GPURenderStateCreateInfo st{};
       st.fragment_shader = g_m7_shader;
       g_m7_state = SDL_CreateGPURenderState(renderer, &st);
