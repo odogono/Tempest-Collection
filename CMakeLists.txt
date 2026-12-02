@@ -1,12 +1,19 @@
 cmake_minimum_required(VERSION 3.24)
-project(LlamasoftJaguar VERSION 0.1.0 LANGUAGES C CXX RC)
+project(LlamasoftJaguar VERSION 0.1.0 LANGUAGES C CXX)
+if(WIN32)
+  enable_language(RC)
+elseif(APPLE)
+  enable_language(OBJC)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # SDL3, static (same source tree as the ST ports: 3.4.16).
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
@@ -18,6 +25,11 @@ add_subdirectory("${TEMPEST_SDL_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/sdl" EXCLUDE_F
 include(cmake/Tempest3k.cmake)
 option(TEMPEST_T3K_ONLY "Build only native Tempest 3000" OFF)
 if(TEMPEST_T3K_ONLY)
+  return()
+endif()
+
+# Remaining targets are gated on WIN32 until their macOS port issues (#4-#7) land.
+if(NOT WIN32)
   return()
 endif()
 

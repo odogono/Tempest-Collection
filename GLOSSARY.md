@@ -19,3 +19,11 @@ _Avoid_: HD mode, T2K GPU renderer
 **YCrCb Pipeline**:
 Tempest 3000's hardware-accurate compositing flow that keeps colours in YCrCb space across vector, web, feedback, and temporal passes before final RGB display conversion (optionally feeding into **CRT+**).
 _Avoid_: Tempest 3000 GPU renderer, YCC shaders
+
+**Native T3K**:
+The reconstructed host-native Tempest 3000 runtime (credited to Frogacuda) that runs the game directly on the host using assets from the player's own disc image and renders through the **YCrCb Pipeline** without a NUON emulator or BIOS.
+_Avoid_: Nuance T3K, emulated T3K
+
+**Native State**:
+A self-contained save-state archive for **Native T3K** capturing game memory, runtime services, and presentation feedback so a session resumes identically across saves and loads.
+_Avoid_: Emulator save state, checkpoint dump
