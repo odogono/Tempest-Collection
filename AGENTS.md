@@ -1,3 +1,7 @@
+## Branching & PRs
+
+All PRs and development work in this fork target the `macos` branch on `odogono/Tempest-Collection` (never `main`, and never `jedeyesniv-art/Tempest-Collection`).
+
 ## Agent skills
 
 ### Issue tracker
