@@ -3,6 +3,8 @@
 - MSL  (macOS):   glslc (HLSL -> SPIR-V) + spirv-cross (SPIR-V -> MSL 1.2) -> src/shaders/<name>.msl.h
 
 Generated headers are committed so normal builds do not require dxc, glslc, or spirv-cross.
+Committed *.msl.h headers are reproduced byte-for-byte with Homebrew shaderc 2026.4 and
+spirv-cross 1.4.363.0.
 
 usage:
   python3 tools/build_shaders.py [--target msl|dxil|all] [--no-validate]
@@ -24,18 +26,71 @@ SHADERS_DIR = os.path.join(ROOT, 'src', 'shaders')
 MSL_VERSION = '10200'  # MSL 1.2, matching SDL3's bundled GPU renderer shaders
 MSL_ENTRYPOINT = 'main0'
 
+# Declared SDL3 GPU resource counts (num_samplers, num_uniform_buffers) from src/crt.cpp & src/t3k_native.cpp.
+SDL_SHADER_BINDINGS = {
+    'crt': (6, 1),
+    'glow': (1, 0),
+    'm7': (1, 0),
+    'psy_mix': (2, 1),
+    'psy_trail': (2, 1),
+    'scar': (1, 1),
+    'ycc_disc': (1, 0),
+    'ycc_fade': (1, 1),
+    'ycc_in': (1, 0),
+    'ycc_number': (1, 1),
+    'ycc_out': (1, 0),
+    'ycc_plane_z': (1, 1),
+    'ycc_ring': (1, 1),
+    'ycc_ripple': (1, 1),
+    'ycc_temporal': (2, 1),
+    'ycc_vector': (1, 1),
+    'ycc_web': (1, 1),
+}
+
+SWIFT_VALIDATE_SRC = """
+import Foundation
+import Metal
+
+guard CommandLine.arguments.count >= 3 else {
+    fputs("Usage: validate.swift <json-path> <entrypoint>\\n", stderr)
+    exit(1)
+}
+let jsonPath = CommandLine.arguments[1]
+let entrypoint = CommandLine.arguments[2]
+let data = try Data(contentsOf: URL(fileURLWithPath: jsonPath))
+let shaders = try JSONSerialization.jsonObject(with: data) as! [String: String]
+guard let device = MTLCreateSystemDefaultDevice() else {
+    fputs("No Metal GPU device available\\n", stderr)
+    exit(42)
+}
+for name in shaders.keys.sorted() {
+    let source = shaders[name]!
+    do {
+        let lib = try device.makeLibrary(source: source, options: nil)
+        guard lib.makeFunction(name: entrypoint) != nil else {
+            fputs("\\(name): missing entrypoint \\(entrypoint)\\n", stderr)
+            exit(2)
+        }
+    } catch {
+        fputs("\\(name): Metal compile failed: \\(error)\\n", stderr)
+        exit(3)
+    }
+}
+print("Validated \\(shaders.count) MSL shaders via Metal runtime (\\(device.name))")
+"""
+
 
 def find_dxc(explicit=None):
     if explicit:
         return explicit
+    kits = r'C:\Program Files (x86)\Windows Kits\10\bin'
+    found = sorted(glob.glob(os.path.join(kits, '10.*', 'x64', 'dxc.exe')))
+    if found:
+        return found[-1]
     which = shutil.which('dxc') or shutil.which('dxc.exe')
     if which:
         return which
-    kits = r'C:\Program Files (x86)\Windows Kits\10\bin'
-    found = sorted(glob.glob(os.path.join(kits, '10.*', 'x64', 'dxc.exe')))
-    if not found:
-        sys.exit('dxc.exe not found (install the Windows SDK or pass --dxc / path)')
-    return found[-1]
+    sys.exit('dxc.exe not found (install the Windows SDK or pass --dxc / path)')
 
 
 def find_mac_tool(name, explicit=None):
@@ -119,6 +174,25 @@ def verify_msl_bindings(name, hlsl_src, msl_src):
             raise RuntimeError(f'{name}: sampler binding mismatch for {samp_name}: '
                                f'HLSL={hlsl_samplers.get(samp_name)} vs MSL={msl_slot}')
 
+    if name not in SDL_SHADER_BINDINGS:
+        raise RuntimeError(f'{name}: missing from SDL_SHADER_BINDINGS in tools/build_shaders.py '
+                           '(declare its SDL_CreateGPUShader num_samplers and num_uniform_buffers)')
+    max_samplers, max_uniforms = SDL_SHADER_BINDINGS[name]
+    for buf_name, slot in msl_buffers.items():
+        if not (0 <= slot < max_uniforms):
+            raise RuntimeError(f'{name}: MSL buffer {buf_name} [[buffer({slot})]] exceeds '
+                               f'SDL declared num_uniform_buffers={max_uniforms}')
+    for tex_name, slot in msl_textures.items():
+        if not (0 <= slot < max_samplers):
+            raise RuntimeError(f'{name}: MSL texture {tex_name} [[texture({slot})]] exceeds '
+                               f'SDL declared num_samplers={max_samplers}')
+    for samp_name, slot in msl_samplers.items():
+        if not (0 <= slot < max_samplers):
+            raise RuntimeError(f'{name}: MSL sampler {samp_name} [[sampler({slot})]] exceeds '
+                               f'SDL declared num_samplers={max_samplers}')
+        if slot not in msl_textures.values():
+            raise RuntimeError(f'{name}: MSL sampler {samp_name} [[sampler({slot})]] has no matching [[texture({slot})]]')
+
     in_match = re.search(rf'\bstruct\s+{re.escape(MSL_ENTRYPOINT)}_in\s*\{{([^}}]*)\}}', msl_src, flags=re.S)
     if not in_match:
         raise RuntimeError(f'{name}: generated MSL missing {MSL_ENTRYPOINT}_in struct')
@@ -142,40 +216,20 @@ def validate_msl_with_runtime(msl_by_name):
     if not swift:
         return False, 'swift not found'
 
-    with tempfile.NamedTemporaryFile('w', suffix='.json', encoding='utf-8', delete=False) as jf:
-        json.dump(msl_by_name, jf)
-        jpath = jf.name
-
-    swift_src = f"""
-import Foundation
-import Metal
-
-let data = try Data(contentsOf: URL(fileURLWithPath: {json.dumps(jpath)}))
-let shaders = try JSONSerialization.jsonObject(with: data) as! [String: String]
-guard let device = MTLCreateSystemDefaultDevice() else {{
-    fputs("No Metal GPU device available\\n", stderr)
-    exit(42)
-}}
-for name in shaders.keys.sorted() {{
-    let source = shaders[name]!
-    do {{
-        let lib = try device.makeLibrary(source: source, options: nil)
-        guard lib.makeFunction(name: {json.dumps(MSL_ENTRYPOINT)}) != nil else {{
-            fputs("\\(name): missing entrypoint {MSL_ENTRYPOINT}\\n", stderr)
-            exit(2)
-        }}
-    }} catch {{
-        fputs("\\(name): Metal compile failed: \\(error)\\n", stderr)
-        exit(3)
-    }}
-}}
-print("Validated \\(shaders.count) MSL shaders via Metal runtime (\\(device.name))")
-"""
-    try:
-        res = subprocess.run([swift, '-'], input=swift_src, capture_output=True, text=True)
-    finally:
-        if os.path.exists(jpath):
-            os.remove(jpath)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        jpath = os.path.join(tmpdir, 'shaders.json')
+        with open(jpath, 'w', encoding='utf-8') as jf:
+            json.dump(msl_by_name, jf)
+        env = os.environ.copy()
+        if any(ord(ch) > 127 for ch in env.get('TMPDIR', '')):
+            env['TMPDIR'] = '/tmp'
+        res = subprocess.run(
+            [swift, '-', jpath, MSL_ENTRYPOINT],
+            input=SWIFT_VALIDATE_SRC,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
 
     if res.returncode == 0:
         print(res.stdout.strip())

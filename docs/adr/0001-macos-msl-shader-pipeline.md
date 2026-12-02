@@ -2,6 +2,8 @@
 
 Tempest Collection authors all 17 fragment shaders in HLSL (`src/shaders/*.frag.hlsl`), originally compiled to committed DXIL byte-array headers (`*.dxil.h`) via Windows SDK `dxc.exe` for SDL3's D3D12 GPU renderer. To support Metal on macOS without maintaining parallel shader sources or requiring shader compilers during normal builds, we extend `tools/build_shaders.py` to cross-compile the same HLSL sources through `glslc` (HLSL to SPIR-V) and `spirv-cross --msl --msl-decoration-binding --msl-version 10200` into committed hex byte-array headers (`src/shaders/<name>.msl.h`), validated against macOS's built-in Metal runtime (`MTLCreateSystemDefaultDevice().makeLibrary(source:)`), and selected at compile time via `#ifdef __APPLE__` in a shared `src/gpu_shader.h` helper.
 
+Known-good generator versions for byte-for-byte reproduction of the committed `*.msl.h` headers are Homebrew `shaderc 2026.4` (`glslc`) and `spirv-cross 1.4.363.0`. Different `spirv-cross` versions (for example `vulkan-sdk-1.4.304.1`) still emit valid Metal shaders but can differ in generated MSL text (such as `ycc_web.msl.h`).
+
 ## Considered Options
 
 - **`SDL_shadercross` CLI**: Used by SDL3's own internal shader script, but not packaged in Homebrew and adds a custom build dependency compared to standard `brew install shaderc spirv-cross`.
