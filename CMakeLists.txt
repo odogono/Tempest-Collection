@@ -66,7 +66,56 @@ if(BUILD_TESTING)
   set_tests_properties(t2k_gpu_pipeline PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-# Remaining targets are gated on WIN32 until their macOS port issues (#5-#7) land.
+# Tempest (1981 arcade): MAME's libretro core with the Tempest driver only (tools/build_mame.sh ->
+# third_party/mame-libretro/tempest_libretro.{dylib,dll}), loaded at run time via SDL_LoadObject.
+add_executable(t81 src/t81_main.cpp src/atomic_file.cpp src/volume.cpp src/t81_menu.cpp src/t81_vectors.cpp src/lr_host.cpp src/settings.cpp src/runlog.cpp src/menu.cpp src/pixfont.cpp src/controls.cpp src/pads.cpp src/crt.cpp src/crt_menu.cpp)
+target_link_libraries(t81 PRIVATE SDL3::SDL3-static)
+target_compile_definitions(t81 PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+if(WIN32)
+  set_target_properties(t81 PROPERTIES WIN32_EXECUTABLE TRUE)
+  target_link_libraries(t81 PRIVATE opengl32 winmm)
+endif()
+if(APPLE)
+  set(T81_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/third_party/mame-libretro/tempest_libretro.dylib")
+elseif(WIN32)
+  set(T81_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/third_party/mame-libretro/tempest_libretro.dll")
+else()
+  set(T81_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/third_party/mame-libretro/tempest_libretro.so")
+endif()
+set(T81_CORE_PATH "${T81_DEFAULT_CORE_PATH}" CACHE FILEPATH "Path to built MAME Tempest libretro core")
+if(WIN32)
+  # Preserve strict Windows build behavior so build.bat / package_collection.ps1 fail early if the DLL is missing.
+  add_custom_target(t81_runtime ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${T81_CORE_PATH}" "$<TARGET_FILE_DIR:t81>"
+    DEPENDS t81)
+else()
+  add_custom_target(t81_runtime ALL
+    COMMAND ${CMAKE_COMMAND} "-DSRC=${T81_CORE_PATH}" "-DDST=$<TARGET_FILE_DIR:t81>"
+            -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
+    DEPENDS t81)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(t81_persist_test tests/t81_persist_test.cpp src/atomic_file.cpp)
+  target_include_directories(t81_persist_test PRIVATE src)
+  target_compile_definitions(t81_persist_test PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  add_test(NAME t81_persist COMMAND t81_persist_test)
+
+  add_executable(t81_vectors_test tests/t81_vectors_test.cpp src/t81_vectors.cpp src/settings.cpp)
+  target_include_directories(t81_vectors_test PRIVATE src)
+  target_compile_definitions(t81_vectors_test PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  target_link_libraries(t81_vectors_test PRIVATE SDL3::SDL3-static)
+  add_test(NAME t81_vectors COMMAND t81_vectors_test)
+
+  add_executable(t81_gpu_pipeline_test tests/t81_gpu_pipeline.cpp src/t81_vectors.cpp src/crt.cpp src/settings.cpp)
+  target_include_directories(t81_gpu_pipeline_test PRIVATE src)
+  target_compile_definitions(t81_gpu_pipeline_test PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  target_link_libraries(t81_gpu_pipeline_test PRIVATE SDL3::SDL3-static)
+  add_test(NAME t81_gpu_pipeline COMMAND t81_gpu_pipeline_test)
+  set_tests_properties(t81_gpu_pipeline PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# Remaining targets are gated on WIN32 until their macOS port issues (#6-#7) land.
 if(NOT WIN32)
   return()
 endif()
@@ -95,16 +144,3 @@ add_custom_target(txk_runtime ALL
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/build_vita3k/bin/Release/vita3k_libretro.dll"
           "${CMAKE_BINARY_DIR}"
   DEPENDS txk)
-
-# Tempest (1981 arcade): MAME's libretro core with the Tempest driver only (tools/build_mame.sh, MinGW gcc from the
-# portable Strawberry Perl -> third_party/mame-libretro/tempest_libretro.dll), loaded at run time.
-add_executable(t81 WIN32 src/t81_main.cpp src/volume.cpp src/t81_menu.cpp src/t81_vectors.cpp src/lr_host.cpp src/settings.cpp src/runlog.cpp src/menu.cpp src/pixfont.cpp src/controls.cpp src/pads.cpp src/crt.cpp src/crt_menu.cpp)
-target_link_libraries(t81 PRIVATE SDL3::SDL3-static opengl32)
-target_compile_definitions(t81 PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-if(WIN32)
-  target_link_libraries(t81 PRIVATE winmm)
-endif()
-add_custom_target(t81_runtime ALL
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/mame-libretro/tempest_libretro.dll"
-          "${CMAKE_BINARY_DIR}"
-  DEPENDS t81)
