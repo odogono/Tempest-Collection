@@ -48,6 +48,7 @@ extern "C" uint32_t vjOPSkipLo, vjOPSkipHi, vjOPSkip2Lo, vjOPSkip2Hi;   // core 
 #include "menu.h"
 #include "perf.h"
 #include "t2k_menu.h"
+#include "t2k_persist.h"
 #include "runlog.h"
 #include "settings.h"
 #include "volume.h"
@@ -108,9 +109,11 @@ bool WriteWav(const std::string& path, const std::vector<int16_t>& s, uint32_t r
 std::string FindRom(const std::string& given, const char* title_word) {
   if (!given.empty()) return given;
   // Next to the exe, then the working folder: the first image of the game found.
-  // (Also the folder above the exe's: the repo root for build\t2k.exe started from the launcher.)
-  std::vector<fs::path> dirs = {fs::path(SDL_GetBasePath()), fs::path(SDL_GetBasePath()) / "game",
-                                fs::current_path(), fs::path(SDL_GetBasePath()).parent_path().parent_path()};
+  // (Also the folder above the exe's: the repo root for build/t2k started from the launcher or CLI.)
+  const char* bp = SDL_GetBasePath();
+  const fs::path base = bp ? fs::path(bp) : fs::current_path();
+  const fs::path parent = base.filename().empty() ? base.parent_path().parent_path() : base.parent_path();
+  std::vector<fs::path> dirs = {base, base / "game", fs::current_path(), parent, parent / "game"};
   for (auto& d : dirs) {
     std::error_code ec;
     for (auto& e : fs::directory_iterator(d, ec)) {
@@ -181,61 +184,9 @@ host::Input ReadPad(SDL_Gamepad* pad, uint32_t held, const bool* keys, t2k::Pad*
 
 const char* kViewNames[] = {"standard", "whole web", "close-up"};
 
-// The cartridge EEPROM (high scores, keys, options) lives in userdata\tempest2000.eeprom. Written when it
-// changes (checked every second) and at exit; the previous file is kept as .bak.
-struct Eeprom {
-  fs::path path;
-  std::vector<uint8_t> last;
+int CurrentSlot() { return int(settings::Num("state_slot", 1)); }
 
-  void Load(const fs::path& dir) {
-    path = dir / "tempest2000.eeprom";
-    size_t n = 0;
-    uint8_t* mem = host::SaveRam(&n);
-    // No file yet: keep the core's all-zero buffer. Not 0xFF like a factory-blank chip: the game's eepromsave
-    // only writes words that differ from its copy (zero when the chip was invalid), so from an all-ones chip
-    // the first save leaves stale words, the next boot fails the checksum and resets the settings.
-    std::ifstream f(path, std::ios::binary);
-    if (mem && n && f) {
-      std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
-      if (d.size() == n) std::memcpy(mem, d.data(), n);
-      else std::fprintf(stderr, "eeprom: %s is %zu bytes, expected %zu - not loaded\n", path.string().c_str(),
-                        d.size(), n);
-    }
-    if (mem && n) last.assign(mem, mem + n);
-  }
-
-  void SaveIfChanged() {
-    size_t n = 0;
-    uint8_t* mem = host::SaveRam(&n);
-    if (!mem || !n || (last.size() == n && std::memcmp(last.data(), mem, n) == 0)) return;
-    std::error_code ec;
-    if (fs::exists(path)) fs::copy_file(path, path.string() + ".bak", fs::copy_options::overwrite_existing, ec);
-    fs::path tmp = path.string() + ".tmp";
-    {
-      std::ofstream o(tmp, std::ios::binary);
-      o.write(reinterpret_cast<const char*>(mem), std::streamsize(n));
-    }
-    fs::rename(tmp, path, ec);
-    last.assign(mem, mem + n);
-  }
-};
-
-fs::path StatePath(const fs::path& dir) {
-  return dir / "states" /
-         ("slot" + std::to_string(int(settings::Num("state_slot", 1))) + ".state");
-}
-
-std::string SlotInfo(const fs::path& dir) {
-  std::error_code ec;
-  auto p = StatePath(dir);
-  std::string slot = "slot " + std::to_string(int(settings::Num("state_slot", 1)));
-  if (!fs::exists(p, ec)) return slot + ": empty";
-  auto t = std::chrono::clock_cast<std::chrono::system_clock>(fs::last_write_time(p, ec));
-  std::time_t tt = std::chrono::system_clock::to_time_t(t);
-  char buf[64];
-  std::strftime(buf, sizeof buf, "%d %b %H:%M", std::localtime(&tt));
-  return slot + ": " + buf;
-}
+std::string SlotInfo(const fs::path& dir) { return t2k_persist::SlotInfo(dir, CurrentSlot()); }
 
 }  // namespace
 
@@ -408,11 +359,15 @@ int main(int argc, char** argv) {
     return 1;
   }
   // Saves / settings next to the program unless given (Steam and shortcuts start it from other folders).
-  if (!userdata_given) userdata = (fs::path(SDL_GetBasePath()) / "userdata").string();
+  if (!userdata_given) {
+    const char* bp = SDL_GetBasePath();
+    userdata = ((bp ? fs::path(bp) : fs::current_path()) / "userdata").string();
+  }
   rom = FindRom(rom, "tempest");
   if (rom.empty()) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest 2000",
-                             "Put your Tempest 2000 cartridge image (.jag) in the game folder next to the program.", nullptr);
+    const char* msg = "Put your Tempest 2000 cartridge image (.jag) in the game folder next to the program.";
+    std::fprintf(stderr, "t2k: %s\n", msg);
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest 2000", msg, nullptr);
     return 1;
   }
   const char* app = "t2k";
@@ -456,7 +411,7 @@ int main(int argc, char** argv) {
                          std::atoi(gpulog_spec.substr(c1 + 1, c2 - c1 - 1).c_str()), gpulog_spec.substr(c2 + 1).c_str()))
       std::fprintf(stderr, "gpulog: install failed\n");
   }
-  Eeprom eeprom;
+  t2k_persist::Eeprom eeprom;
   eeprom.Load(udir);
 
   if (headless) {
@@ -670,7 +625,14 @@ int main(int argc, char** argv) {
         remaster::SetEnabled(!remaster::Enabled());
         settings::Save("remaster", remaster::Enabled() ? "1" : "0");
         menu::Toast(remaster::Enabled() ? "Remaster on" : "Remaster off (original picture)", now);
-      } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11)
+      } else if (e.type == SDL_EVENT_KEY_DOWN &&
+                 (e.key.scancode == SDL_SCANCODE_F11
+#ifdef __APPLE__
+                  || (e.key.scancode == SDL_SCANCODE_F &&
+                      (e.key.mod & SDL_KMOD_GUI) && (e.key.mod & SDL_KMOD_CTRL) &&
+                      !(e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
+#endif
+                 ))
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
       else pads::HandleEvent(e);   // controllers: every one open, see pads.h
     }
@@ -699,22 +661,12 @@ int main(int argc, char** argv) {
           quiet_frames = 180;
           break;
         case menu::kSaveState: {
-          auto st = host::SaveState();
-          std::error_code ec;
-          fs::create_directories(StatePath(udir).parent_path(), ec);
-          bool ok = false;
-          {
-            std::ofstream o(StatePath(udir), std::ios::binary);
-            o.write(reinterpret_cast<const char*>(st.data()), std::streamsize(st.size()));
-            ok = bool(o) && !st.empty();
-          }
+          bool ok = t2k_persist::SaveStateSlot(udir, CurrentSlot());
           menu::Toast(ok ? "State saved (" + SlotInfo(udir) + ")" : "Save failed", now);
           break;
         }
         case menu::kLoadState: {
-          std::ifstream f(StatePath(udir), std::ios::binary);
-          std::vector<uint8_t> st((std::istreambuf_iterator<char>(f)), {});
-          bool ok = !st.empty() && host::LoadState(st);
+          bool ok = t2k_persist::LoadStateSlot(udir, CurrentSlot());
           menu::Toast(ok ? "State loaded (" + SlotInfo(udir) + ")" : "No state in this slot", now);
           host::Audio().clear();
           break;
@@ -818,8 +770,12 @@ int main(int argc, char** argv) {
     perf_t1 = SDL_GetTicksNS();
     perf::Add("emulate", perf_t1 - perf_t0);
     perf::Add("input + events", perf_t0 - now);
-    int ww, wh;
+    int ww = 0, wh = 0;
     SDL_GetRenderOutputSize(ren, &ww, &wh);
+    if (ww <= 0 || wh <= 0) {
+      SDL_Delay(16);
+      continue;
+    }
     // The CRT (setting crt, F9): everything drawn into a window-sized scene, which the CRT then draws to the window.
     crt::LoadSettings();
     const bool use_crt = !native && crt::Mode() > 0;

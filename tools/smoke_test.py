@@ -89,11 +89,12 @@ def main():
         want.discard('menus')
     o = lambda n: fwd(os.path.join(OUT, n))
     ud = lambda n: '--userdata=' + o('ud_' + n)
+    exe = lambda name: os.path.join(B, name + ('.exe' if os.name == 'nt' else ''))
     jag = os.path.join(ROOT, 'Tempest 2000 (1994).jag')
 
     headless = []
     if 't2k' in want:
-        headless.append(('t2k play', [os.path.join(B, 't2k.exe'), jag, '--headless', '--frames=2300', ud('t2k'),
+        headless.append(('t2k play', [exe('t2k'), jag, '--headless', '--frames=2300', ud('t2k'),
                          '--set=remaster=0', '--press=400:b', '--press=600:b', '--press=800:b', '--press=1000:b', '--press=1500:b',
                          '--shot=2290:' + o('t2k_play.bmp')], [o('t2k_play.bmp')], ['loaded'], 900, 0.10))
     if 't3k' in want:
@@ -101,20 +102,20 @@ def main():
         # select -> play). Since Frogacuda's stable checkpoint (2026-11-26, 120 Hz scene timing) it plays on until
         # --fine-check-limit gameplay updates (~3,860 pictures at the 60 Hz default and gameplay 22, 2026-11-27);
         # picture 3700 is in play on level 1.
-        headless.append(('t3k play', [os.path.join(B, 't3k.exe'), '--check', '--fine-check-limit=600',
+        headless.append(('t3k play', [exe('t3k'), '--check', '--fine-check-limit=600',
                          '--winsize=960x720', ud('t3k'), '--winshot=3700:' + o('t3k_play.bmp')], [o('t3k_play.bmp')],
                          ['Native selected level', 'Native bounded soak'], 300, 0.08))
         # (8 %: T3K's play picture is mostly black space - a normal level-1 picture read 9.8 % against 10 %)
     if 't81' in want:
         for v in ('tempest', 'temptube'):
-            headless.append((f't81 {v}', [os.path.join(B, 't81.exe'), '--headless', '--frames=610', ud('t81_' + v),
+            headless.append((f't81 {v}', [exe('t81'), '--headless', '--frames=610', ud('t81_' + v),
                              '--set=version=' + v, '--shot=600:' + o(f't81_{v}.bmp')], [o(f't81_{v}.bmp')],
                              [f'version {v};'], 900, 0.01))
     if 'txk' in want:
-        headless.append(('txk title', [os.path.join(B, 'txk.exe'), '--headless', '--frames=1900', ud('txk'),
+        headless.append(('txk title', [exe('txk'), '--headless', '--frames=1900', ud('txk'),
                          '--shot=1890:' + o('txk_title.bmp')], [o('txk_title.bmp')], []))
     if 'launcher' in want:
-        headless.append(('launcher', [os.path.join(B, 'tempest.exe'), '--shot=' + o('launcher.bmp')],
+        headless.append(('launcher', [exe('tempest'), '--shot=' + o('launcher.bmp')],
                          [o('launcher.bmp')], [], 300, 0.10))
 
     results = []
@@ -124,8 +125,8 @@ def main():
             print(f'{"PASS" if r[1] else "FAIL"}  {r[0]:16s} {r[2]}', flush=True)
 
     if 'menus' in want:   # windows, one at a time (each takes the screen for a moment)
-        menus = [('t2k menu', [os.path.join(B, 't2k.exe'), jag]), ('t3k menu', [os.path.join(B, 't3k.exe')]),
-                 ('t81 menu', [os.path.join(B, 't81.exe')]), ('txk menu', [os.path.join(B, 'txk.exe')])]
+        menus = [('t2k menu', [exe('t2k'), jag]), ('t3k menu', [exe('t3k')]),
+                 ('t81 menu', [exe('t81')]), ('txk menu', [exe('txk')])]
         for name, cmd in menus:
             g = name.split()[0]
             pic = o(f'{g}_menu.bmp')
