@@ -41,6 +41,31 @@ if [ ! -d "$SRC" ]; then
   exit 1
 fi
 
+# Verify $SRC is based on pinned upstream commit 29ad0e79 and carries all repo patches from third_party/patches/vita3k-libretro/.
+EXPECTED_BASE="29ad0e79ec933acb3e1350bdeff5f670a3feb4d8"
+PATCH_DIR="$ROOT/third_party/patches/vita3k-libretro"
+if ! git -C "$SRC" rev-parse --verify "${EXPECTED_BASE}^{commit}" >/dev/null 2>&1 || \
+   ! git -C "$SRC" merge-base --is-ancestor "$EXPECTED_BASE" HEAD; then
+  echo "error: $SRC is not based on pinned Vita3K commit ${EXPECTED_BASE:0:8}" >&2
+  echo "Re-fetch with: rm -rf third_party/vita3k-libretro && bash tools/get_third_party.sh vita3k" >&2
+  exit 1
+fi
+LOG_SUBJECTS="$(git -C "$SRC" log --format=%s "${EXPECTED_BASE}..HEAD")"
+for patch in "$PATCH_DIR"/*.patch; do
+  # Extract single-line git-format-patch subject (unfolding RFC-2822 continuation lines).
+  SUBJ="$(awk '
+    /^Subject: / { s = substr($0, 10); in_s = 1; next }
+    in_s && /^[ \t]/ { sub(/^[ \t]+/, " "); s = s $0; next }
+    in_s { exit }
+    END { sub(/^\[PATCH[^]]*\][ ]*/, "", s); print s }
+  ' "$patch")"
+  if ! grep -Fqx "$SUBJ" <<< "$LOG_SUBJECTS"; then
+    echo "error: $SRC is missing repo patch $(basename "$patch") ('$SUBJ')" >&2
+    echo "Re-fetch with: rm -rf third_party/vita3k-libretro && bash tools/get_third_party.sh vita3k" >&2
+    exit 1
+  fi
+done
+
 RECONFIGURE="${VITA3K_RECONFIGURE:-0}"
 BUILD_ARGS=()
 for arg in "$@"; do
@@ -55,6 +80,9 @@ DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 export MACOSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET"
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
 
+CC_BIN="${CC:-$(xcrun --find clang)}"
+CXX_BIN="${CXX:-$(xcrun --find clang++)}"
+
 CCACHE_ARGS=()
 if command -v ccache >/dev/null 2>&1; then
   CCACHE_ARGS+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
@@ -62,6 +90,8 @@ fi
 
 if [ ! -f "$OUT/build.ninja" ] || [ "$RECONFIGURE" = "1" ]; then
   cmake -S "$SRC" -B "$OUT" -G "Ninja Multi-Config" \
+    -DCMAKE_C_COMPILER="$CC_BIN" \
+    -DCMAKE_CXX_COMPILER="$CXX_BIN" \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
     -DBUILD_LIBRETRO=ON \
@@ -93,9 +123,14 @@ if [ ! -f "$MOLTENVK" ]; then
   exit 1
 fi
 
-# Normalize install name and refresh ad-hoc arm64 signature for local dlopen and .app bundling.
-install_name_tool -id "@rpath/vita3k_libretro.dylib" "$CORE"
-codesign --force --sign - "$CORE"
+# Normalize install name and refresh ad-hoc arm64 signature only when needed so incremental builds don't bust copy_if_different.
+CURRENT_ID="$(otool -D "$CORE" | tail -n +2 | head -n 1 | tr -d '[:space:]')"
+if [ "$CURRENT_ID" != "@rpath/vita3k_libretro.dylib" ]; then
+  install_name_tool -id "@rpath/vita3k_libretro.dylib" "$CORE"
+  codesign --force --sign - "$CORE"
+elif ! codesign --verify "$CORE" >/dev/null 2>&1; then
+  codesign --force --sign - "$CORE"
+fi
 
 # Verify arm64 architecture.
 if ! file "$CORE" | grep -q "arm64"; then

@@ -71,7 +71,12 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const char* kDefaults = R"(# TxK settings.
+#ifdef __APPLE__
+constexpr const char* kMacDefaultMemoryMapping = "disabled";
+#endif
+
+std::string DefaultSettingsText() {
+  std::string s = R"(# TxK settings.
 
 # 1 = start fullscreen (F11 / Cmd+Ctrl+F toggles and saves it).
 fullscreen = 1
@@ -90,17 +95,20 @@ player_name = Player
 vita3k_resolution_multiplier = 1
 # Anisotropic texture filtering: 1 (off), 2, 4, 8, 16.
 vita3k_anisotropic_filtering = 16
-)"
+)";
 #ifdef __APPLE__
-R"(# Apple Silicon uses 16 KB host pages vs Vita's 4 KB guest pages; disabling write-protected memory mapping avoids
-# continuous EXC_BAD_ACCESS trap spam while keeping TxK rendering cleanly.
-vita3k_memory_mapping = disabled
-)"
+  s += "# Apple Silicon uses 16 KB host pages vs Vita's 4 KB guest pages; disabling write-protected memory mapping avoids\n"
+       "# continuous EXC_BAD_ACCESS trap spam while keeping TxK rendering cleanly.\n"
+       "vita3k_memory_mapping = ";
+  s += kMacDefaultMemoryMapping;
+  s += "\n";
 #endif
-R"(
+  s += R"(
 # Picture scaling to the window: smooth (bilinear) or sharp (nearest pixel).
 picture_filter = sharp
 )";
+  return s;
+}
 
 struct Shot { int frame; std::string path; };
 struct Press { int frame; int btn; int len; };
@@ -366,7 +374,8 @@ int main(int argc, char** argv) {
   const fs::path udir = userdata_given ? fs::absolute(userdata) : base / "userdata";
   fs::create_directories(udir);
   if (from_launcher) runlog::Start(udir, "txk");   // no console: userdata\logs\txk.log
-  settings::SetDefaultText(kDefaults);
+  const std::string defaults_text = DefaultSettingsText();
+  settings::SetDefaultText(defaults_text.c_str());
   settings::Load((udir / "txk_settings.txt").string());
   volume::Init(udir, "txk");
   txk_menu::Install(from_launcher);
@@ -402,7 +411,7 @@ int main(int argc, char** argv) {
 #ifdef __APPLE__
   // Default before reading txk_settings.txt so existing settings files without this key also avoid Apple Silicon
   // 16 KB page-size write-protect trap spam, while explicit txk_settings.txt / --opt= values still override it.
-  lr::SetOption("vita3k_memory_mapping", "disabled");
+  lr::SetOption("vita3k_memory_mapping", kMacDefaultMemoryMapping);
 #endif
   {
     std::ifstream f(udir / "txk_settings.txt");

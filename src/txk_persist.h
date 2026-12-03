@@ -4,24 +4,18 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
 
-#ifndef _WIN32
-#include <unistd.h>
-#endif
-
+#include "path_util.h"
 #include "vita_pkg.h"
 
 namespace txk_persist {
 
-inline std::filesystem::path CleanDir(const std::filesystem::path& p) {
-  if (p.empty()) return p;
-  if (p.filename().empty() && p.has_parent_path()) return p.parent_path();
-  return p;
-}
+inline std::filesystem::path CleanDir(const std::filesystem::path& p) { return path_util::CleanDir(p); }
 
 inline const char* DefaultCoreFilename() {
 #if defined(__APPLE__)
@@ -35,64 +29,60 @@ inline const char* DefaultCoreFilename() {
 
 inline std::string ResolveCorePath(const std::string& given, const std::filesystem::path& base,
                                    const std::string& env_override = {}) {
-  if (!given.empty()) return given;
-  if (!env_override.empty()) return env_override;
-  const std::filesystem::path base_dir = CleanDir(base);
-  const char* core_name = DefaultCoreFilename();
-  std::error_code ec;
-  const std::filesystem::path beside = base_dir / core_name;
-  if (std::filesystem::exists(beside, ec)) return beside.string();
-#ifdef __APPLE__
-  // macOS .app bundles place dynamic libraries under Contents/Frameworks/.
-  const std::filesystem::path frameworks = base_dir.parent_path() / "Frameworks" / core_name;
-  if (std::filesystem::exists(frameworks, ec)) return frameworks.string();
-#endif
-  return beside.string();
+  return path_util::ResolveRuntimeLibrary(given, base, DefaultCoreFilename(), env_override);
 }
 
 inline std::filesystem::path ResolveSystemDir(const std::string& explicit_dir, const std::filesystem::path& base,
                                               const std::filesystem::path& udir, bool userdata_given) {
-  std::error_code ec;
-  if (!explicit_dir.empty()) {
-    const std::filesystem::path p = std::filesystem::absolute(explicit_dir, ec);
-    const std::filesystem::path out = ec ? std::filesystem::path(explicit_dir) : p;
-    std::filesystem::create_directories(out, ec);
-    return out;
-  }
-#ifdef _WIN32
-  (void)userdata_given;
-  const std::filesystem::path candidate = CleanDir(base) / "system";
-  std::filesystem::create_directories(candidate, ec);
-  if (!ec && std::filesystem::is_directory(candidate, ec)) return candidate;
-#else
-  if (!userdata_given) {
-    const std::filesystem::path candidate = CleanDir(base) / "system";
-    std::filesystem::create_directories(candidate, ec);
-    if (!ec && ::access(candidate.c_str(), W_OK) == 0) return candidate;
-  }
-#endif
-  const std::filesystem::path fallback = udir / "system";
-  std::filesystem::create_directories(fallback, ec);
-  return fallback;
+  return path_util::ResolveSystemDir(explicit_dir, base, udir, userdata_given);
 }
 
 inline std::vector<std::filesystem::path> GameSearchDirs(const std::filesystem::path& base,
                                                          const std::filesystem::path& cwd) {
-  const std::filesystem::path base_dir = CleanDir(base);
-  const std::filesystem::path parent = base_dir.parent_path();
-  return {
-      base_dir,
-      base_dir / "game",
-      cwd,
-      cwd / "game",
-      cwd / "roms" / "txk",
-      parent,
-      parent / "game",
-      parent / "roms" / "txk",
-  };
+  return path_util::GameSearchDirs(base, cwd, "txk");
 }
 
-// Find TxK: an unpacked title folder (PCS* holding eboot.bin and sce_sys/param.sfo), else a PSN Package (.pkg).
+inline bool IsTxkTitleId(const std::string& id) { return id == "PCSB00494" || id == "PCSE00397"; }
+
+// Read TITLE_ID from a PS Vita param.sfo ("\0PSF" table); returns empty if not a valid PSF or key absent.
+inline std::string ReadParamSfoTitleId(const std::filesystem::path& sfo) {
+  const std::string d = path_util::ReadFile(sfo);
+  if (d.size() < 20 || d.compare(0, 4, "\x00PSF", 4) != 0) return {};
+  auto u16 = [&](size_t off) -> uint32_t {
+    return uint32_t(static_cast<uint8_t>(d[off])) | (uint32_t(static_cast<uint8_t>(d[off + 1])) << 8);
+  };
+  auto u32 = [&](size_t off) -> uint32_t { return u16(off) | (u16(off + 2) << 16); };
+  const uint32_t key_tbl = u32(8), data_tbl = u32(12), count = u32(16);
+  if (key_tbl > d.size() || data_tbl > d.size() || count > 4096) return {};
+  for (uint32_t i = 0; i < count; ++i) {
+    const size_t ent = 20 + size_t(i) * 16;
+    if (ent + 16 > d.size()) break;
+    const size_t k_off = size_t(key_tbl) + u16(ent);
+    if (k_off >= d.size()) continue;
+    const size_t k_len = strnlen(d.data() + k_off, d.size() - k_off);
+    if (k_len == 8 && std::memcmp(d.data() + k_off, "TITLE_ID", 8) == 0) {
+      const uint32_t v_len = u32(ent + 4);
+      const size_t v_off = size_t(data_tbl) + u32(ent + 12);
+      if (v_off >= d.size()) return {};
+      const size_t max_n = std::min<size_t>(v_len, d.size() - v_off);
+      return std::string(d.data() + v_off, strnlen(d.data() + v_off, max_n));
+    }
+  }
+  return {};
+}
+
+inline bool IsTxkUnpackedDir(const std::filesystem::path& dir) {
+  std::error_code ec;
+  const std::filesystem::path sfo = dir / "sce_sys" / "param.sfo";
+  if (!std::filesystem::exists(dir / "eboot.bin", ec) || !std::filesystem::exists(sfo, ec)) return false;
+  // Ignore Vitamin dumps (Vita3K refuses sce_module/steroid.suprx).
+  if (std::filesystem::exists(dir / "sce_module" / "steroid.suprx", ec)) return false;
+  const std::string sfo_id = ReadParamSfoTitleId(sfo);
+  if (!sfo_id.empty()) return IsTxkTitleId(sfo_id);
+  return IsTxkTitleId(dir.filename().string());
+}
+
+// Find TxK: an unpacked TxK title folder (PCSE00397 / PCSB00494), else a TxK PSN Package (.pkg).
 inline std::string FindGame(const std::string& given, const std::filesystem::path& base,
                             const std::filesystem::path& cwd, const std::string& env_override = {}) {
   if (!given.empty()) return given;
@@ -102,10 +92,7 @@ inline std::string FindGame(const std::string& given, const std::filesystem::pat
   for (const std::filesystem::path& d : dirs) {
     if (d.empty()) continue;
     for (auto& e : std::filesystem::directory_iterator(d, ec)) {
-      if (e.is_directory(ec) && std::filesystem::exists(e.path() / "eboot.bin", ec) &&
-          std::filesystem::exists(e.path() / "sce_sys" / "param.sfo", ec) &&
-          e.path().filename().string().rfind("PCS", 0) == 0)
-        return e.path().string();
+      if (e.is_directory(ec) && IsTxkUnpackedDir(e.path())) return e.path().string();
     }
   }
   const std::filesystem::path pkg = vitapkg::FindTxK(dirs);

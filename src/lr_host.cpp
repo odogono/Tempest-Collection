@@ -30,6 +30,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "../third_party/libretro/libretro_vulkan.h"
+#include "path_util.h"
 #endif
 
 namespace lr {
@@ -241,6 +242,8 @@ struct VkHost {
   retro_hw_render_interface_vulkan iface{};
 } g_vk;
 
+// Libretro Vulkan contract: set_image is invoked synchronously on the retro_run thread immediately before
+// video_cb(RETRO_HW_FRAME_BUFFER_VALID, ...) (verified in Vita3K libretro_vita3k.cpp).
 void VkSetImage(void*, const retro_vulkan_image* image, uint32_t num_semaphores, const VkSemaphore* semaphores,
                 uint32_t) {
   g_vk.current_image = image;
@@ -370,14 +373,12 @@ bool CreateVulkanContext(std::string* err) {
   if (g_vk.device) return true;
 
   if (!g_vk.lib) {
-    namespace fs = std::filesystem;
+    const char* env = std::getenv("LR_MOLTENVK_PATH");
+    const char* base_raw = SDL_GetBasePath();
     std::vector<std::string> candidates;
-    if (const char* env = std::getenv("LR_MOLTENVK_PATH"); env && *env) candidates.push_back(env);
-    if (const char* base_raw = SDL_GetBasePath(); base_raw && *base_raw) {
-      fs::path base_dir(base_raw);
-      if (base_dir.filename().empty() && base_dir.has_parent_path()) base_dir = base_dir.parent_path();
-      candidates.push_back((base_dir / "libMoltenVK.dylib").string());
-      candidates.push_back((base_dir.parent_path() / "Frameworks" / "libMoltenVK.dylib").string());
+    for (const auto& p : path_util::RuntimeLibraryCandidates(base_raw ? std::filesystem::path(base_raw) : std::filesystem::path{},
+                                                             "libMoltenVK.dylib", env ? env : "")) {
+      candidates.push_back(p.string());
     }
     candidates.push_back("libMoltenVK.dylib");
 
@@ -610,13 +611,24 @@ void ReadbackVulkanFrame(unsigned w, unsigned h) {
   region.imageExtent = {w, h, 1};
   g_vk.CmdCopyImageToBuffer(g_vk.cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_vk.staging_buf, 1, &region);
 
+  // Make transfer writes into the staging buffer visible to subsequent host reads after the fence wait.
+  VkBufferMemoryBarrier buf_barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+  buf_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  buf_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  buf_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  buf_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  buf_barrier.buffer = g_vk.staging_buf;
+  buf_barrier.offset = 0;
+  buf_barrier.size = bytes;
+
   VkImageMemoryBarrier b2 = b1;
   b2.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
   b2.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
   b2.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   b2.newLayout = orig_layout;
-  g_vk.CmdPipelineBarrier(g_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
-                          nullptr, 0, nullptr, 1, &b2);
+  g_vk.CmdPipelineBarrier(g_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1,
+                          &buf_barrier, 1, &b2);
 
   if (g_vk.EndCommandBuffer(g_vk.cmd) != VK_SUCCESS) {
     clear_sems();
@@ -757,7 +769,14 @@ bool EnvCb(unsigned cmd, void* data) {
     case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: {
       const auto* neg = static_cast<const retro_hw_render_context_negotiation_interface*>(data);
       if (!neg || neg->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) return false;
-      g_vk.negotiation = *static_cast<const retro_hw_render_context_negotiation_interface_vulkan*>(data);
+      // Only copy v1 fields (matching the interface_version = 1 we advertise) so v1-only cores never read out of bounds.
+      const auto* v = static_cast<const retro_hw_render_context_negotiation_interface_vulkan*>(data);
+      g_vk.negotiation = {};
+      g_vk.negotiation.interface_type = v->interface_type;
+      g_vk.negotiation.interface_version = v->interface_version;
+      g_vk.negotiation.get_application_info = v->get_application_info;
+      g_vk.negotiation.create_device = v->create_device;
+      g_vk.negotiation.destroy_device = v->destroy_device;
       g_vk.has_negotiation = true;
       return true;
     }
@@ -1060,11 +1079,13 @@ void Unload() {
 #if defined(_WIN32) || (defined(__APPLE__) && defined(LR_HOST_VULKAN))
   if (g_hw_requested && g_hw.context_destroy) g_hw.context_destroy();
 #endif
+#if defined(__APPLE__) && defined(LR_HOST_VULKAN)
+  // Libretro Vulkan teardown order: context_destroy -> negotiation.destroy_device -> vkDestroyDevice before retro_deinit.
+  DestroyVulkanContext();
+#endif
   g_core.deinit();
 #ifdef _WIN32
   DestroyContext();
-#elif defined(__APPLE__) && defined(LR_HOST_VULKAN)
-  DestroyVulkanContext();
 #endif
   // The core's threads / statics may outlive deinit: leave the shared library loaded until exit.
 }

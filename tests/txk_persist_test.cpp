@@ -6,8 +6,15 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -26,7 +33,14 @@ int g_fails = 0;
 struct TempDir {
   fs::path path;
   explicit TempDir(const char* tag) {
-    path = fs::temp_directory_path() / (std::string("txk_persist_test_") + tag + "_" + std::to_string(std::rand()));
+    static std::mt19937_64 rng{std::random_device{}()};
+#ifdef _WIN32
+    const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+    path = fs::temp_directory_path() /
+           (std::string("txk_persist_test_") + tag + "_" + std::to_string(pid) + "_" + std::to_string(rng()));
     std::error_code ec;
     fs::remove_all(path, ec);
     fs::create_directories(path, ec);
@@ -42,6 +56,36 @@ void WriteBytes(const fs::path& p, const std::string& data) {
   fs::create_directories(p.parent_path(), ec);
   std::ofstream f(p, std::ios::binary);
   f.write(data.data(), std::streamsize(data.size()));
+}
+
+void WriteFakeParamSfo(const fs::path& p, const std::string& title_id) {
+  auto put16 = [](std::string& b, size_t off, uint16_t v) {
+    b[off] = char(v & 0xFF);
+    b[off + 1] = char((v >> 8) & 0xFF);
+  };
+  auto put32 = [](std::string& b, size_t off, uint32_t v) {
+    for (int i = 0; i < 4; ++i) b[off + i] = char((v >> (8 * i)) & 0xFF);
+  };
+  const std::string key = "TITLE_ID";
+  const uint32_t key_tbl = 20 + 16;
+  const uint32_t data_tbl = key_tbl + uint32_t(key.size() + 1);
+  const uint32_t data_len = uint32_t(title_id.size() + 1);
+  std::string buf(data_tbl + data_len, '\0');
+  buf[0] = '\0';
+  buf[1] = 'P';
+  buf[2] = 'S';
+  buf[3] = 'F';
+  put32(buf, 8, key_tbl);
+  put32(buf, 12, data_tbl);
+  put32(buf, 16, 1);
+  put16(buf, 20, 0);        // key offset
+  put16(buf, 22, 0x0204);   // UTF-8 string
+  put32(buf, 24, data_len);
+  put32(buf, 28, data_len);
+  put32(buf, 32, 0);        // data offset
+  std::memcpy(buf.data() + key_tbl, key.data(), key.size());
+  std::memcpy(buf.data() + data_tbl, title_id.data(), title_id.size());
+  WriteBytes(p, buf);
 }
 
 void WriteFakePkg(const fs::path& p, const std::string& content_id) {
@@ -163,13 +207,28 @@ void TestPathResolution() {
   CHECK(txk_persist::ResolveSystemDir("", base_with_slash, udir, false) == app_macos / "system");
 #endif
 
-  // FindGame discovers EU unpacked title in roms/txk/ and PlaceFirmware links PSVUPDAT.PUP + PSP2UPDAT.PUP.
+  // FindGame discovers EU unpacked title in roms/txk/, ignores unrelated PCS* folders in cwd, and reads param.sfo TITLE_ID.
   const fs::path repo = tmp.path / "repo";
   const fs::path build_dir = repo / "build";
+  const fs::path unrelated_cwd = tmp.path / "work_cwd";
+  const fs::path fake_other = unrelated_cwd / "PCSE99999";
+  WriteBytes(fake_other / "eboot.bin", "ELF");
+  WriteFakeParamSfo(fake_other / "sce_sys" / "param.sfo", "PCSE99999");
+
   const fs::path eu_unpacked = repo / "roms" / "txk" / "PCSB00494";
   WriteBytes(eu_unpacked / "eboot.bin", "ELF");
-  WriteBytes(eu_unpacked / "sce_sys" / "param.sfo", "SFO");
-  CHECK(txk_persist::FindGame("", build_dir / "", repo, "") == eu_unpacked.string());
+  WriteFakeParamSfo(eu_unpacked / "sce_sys" / "param.sfo", "PCSB00494");
+  CHECK(txk_persist::ReadParamSfoTitleId(eu_unpacked / "sce_sys" / "param.sfo") == "PCSB00494");
+  CHECK(!txk_persist::IsTxkUnpackedDir(fake_other));
+  CHECK(txk_persist::FindGame("", build_dir / "", unrelated_cwd, "") == eu_unpacked.string());
+
+  // Vitamin dump (sce_module/steroid.suprx) is skipped.
+  const fs::path vitamin_dir = unrelated_cwd / "PCSE00397";
+  WriteBytes(vitamin_dir / "eboot.bin", "ELF");
+  WriteFakeParamSfo(vitamin_dir / "sce_sys" / "param.sfo", "PCSE00397");
+  WriteBytes(vitamin_dir / "sce_module" / "steroid.suprx", "VITAMIN");
+  CHECK(!txk_persist::IsTxkUnpackedDir(vitamin_dir));
+  CHECK(txk_persist::FindGame("", build_dir / "", unrelated_cwd, "") == eu_unpacked.string());
 
   const fs::path fw_src = repo / "roms" / "vita_firmware";
   WriteBytes(fw_src / "PSVUPDAT.PUP", "PUP_SYS");

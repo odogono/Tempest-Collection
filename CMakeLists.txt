@@ -166,48 +166,46 @@ endif()
 # TxK (PS Vita): Vita3K libretro core loaded at run time (tools/build_vita3k.sh on macOS ->
 # build_vita3k/lib/Release/vita3k_libretro.dylib + libMoltenVK.dylib; tools\build_vita3k.bat on Windows ->
 # build_vita3k\bin\Release\vita3k_libretro.dll). Firmware comes from vita_firmware\ (txk links it into system/vita3k/).
-add_executable(txk src/txk_main.cpp src/volume.cpp src/txk_menu.cpp src/lr_host.cpp src/settings.cpp src/runlog.cpp src/menu.cpp src/pixfont.cpp src/controls.cpp src/pads.cpp)
-target_link_libraries(txk PRIVATE SDL3::SDL3-static)
-target_compile_definitions(txk PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-if(WIN32)
-  set_target_properties(txk PROPERTIES WIN32_EXECUTABLE TRUE)
-  target_link_libraries(txk PRIVATE opengl32 winmm)
-elseif(APPLE)
-  # Decouple from third_party/vita3k-libretro: reuse Khronos Vulkan headers bundled in SDL3 and our vendored
-  # MIT libretro_vulkan.h (which includes "libretro.h" from virtualjaguar's libretro-common).
-  target_compile_definitions(txk PRIVATE LR_HOST_VULKAN)
-  target_include_directories(txk PRIVATE
-    "${TEMPEST_SDL_SOURCE_DIR}/src/video/khronos"
-    "${CMAKE_SOURCE_DIR}/third_party/virtualjaguar/libretro-common/include")
-endif()
+# Gated to platforms with an lr_host HW rendering backend (OpenGL 4.4 on Windows, Vulkan/MoltenVK on macOS).
+if(WIN32 OR APPLE)
+  add_executable(txk src/txk_main.cpp src/volume.cpp src/txk_menu.cpp src/lr_host.cpp src/settings.cpp src/runlog.cpp src/menu.cpp src/pixfont.cpp src/controls.cpp src/pads.cpp)
+  target_link_libraries(txk PRIVATE SDL3::SDL3-static)
+  target_compile_definitions(txk PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  if(WIN32)
+    set_target_properties(txk PROPERTIES WIN32_EXECUTABLE TRUE)
+    target_link_libraries(txk PRIVATE opengl32 winmm)
+  elseif(APPLE)
+    # Decouple from third_party/vita3k-libretro: reuse Khronos Vulkan headers bundled in SDL3 and our vendored
+    # MIT libretro_vulkan.h (which includes "libretro.h" from virtualjaguar's libretro-common).
+    target_compile_definitions(txk PRIVATE LR_HOST_VULKAN)
+    target_include_directories(txk PRIVATE
+      "${TEMPEST_SDL_SOURCE_DIR}/src/video/khronos"
+      "${CMAKE_SOURCE_DIR}/third_party/virtualjaguar/libretro-common/include")
+  endif()
 
-if(WIN32)
-  set(TXK_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/bin/Release/vita3k_libretro.dll")
-elseif(APPLE)
-  set(TXK_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/lib/Release/vita3k_libretro.dylib")
-else()
-  set(TXK_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/lib/Release/vita3k_libretro.so")
-endif()
-set(TXK_CORE_PATH "${TXK_DEFAULT_CORE_PATH}" CACHE FILEPATH "Path to built Vita3K libretro core")
+  if(WIN32)
+    set(TXK_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/bin/Release/vita3k_libretro.dll")
+  else()
+    set(TXK_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/lib/Release/vita3k_libretro.dylib")
+  endif()
+  set(TXK_CORE_PATH "${TXK_DEFAULT_CORE_PATH}" CACHE FILEPATH "Path to built Vita3K libretro core")
 
-if(WIN32)
-  add_custom_target(txk_runtime ALL
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${TXK_CORE_PATH}" "$<TARGET_FILE_DIR:txk>"
-    DEPENDS txk)
-elseif(APPLE)
-  set(TXK_MOLTENVK_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/external/MoltenVK/dylib/macOS/libMoltenVK.dylib"
-      CACHE FILEPATH "Path to pinned MoltenVK dylib")
-  add_custom_target(txk_runtime ALL
-    COMMAND ${CMAKE_COMMAND} "-DSRC=${TXK_CORE_PATH}" "-DDST=$<TARGET_FILE_DIR:txk>"
-            -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
-    COMMAND ${CMAKE_COMMAND} "-DSRC=${TXK_MOLTENVK_PATH}" "-DDST=$<TARGET_FILE_DIR:txk>"
-            -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
-    DEPENDS txk)
-else()
-  add_custom_target(txk_runtime ALL
-    COMMAND ${CMAKE_COMMAND} "-DSRC=${TXK_CORE_PATH}" "-DDST=$<TARGET_FILE_DIR:txk>"
-            -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
-    DEPENDS txk)
+  if(WIN32)
+    add_custom_target(txk_runtime ALL
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${TXK_CORE_PATH}" "$<TARGET_FILE_DIR:txk>"
+      DEPENDS txk)
+  else()
+    set(TXK_MOLTENVK_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/external/MoltenVK/dylib/macOS/libMoltenVK.dylib"
+        CACHE FILEPATH "Path to pinned MoltenVK dylib")
+    add_custom_target(txk_runtime ALL
+      COMMAND ${CMAKE_COMMAND} "-DSRC=${TXK_CORE_PATH}" "-DDST=$<TARGET_FILE_DIR:txk>"
+              "-DWHAT=txk_runtime" "-DBUILD_SCRIPT=tools/build_vita3k.sh" "-DVAR=TXK_CORE_PATH"
+              -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
+      COMMAND ${CMAKE_COMMAND} "-DSRC=${TXK_MOLTENVK_PATH}" "-DDST=$<TARGET_FILE_DIR:txk>"
+              "-DWHAT=txk_runtime" "-DBUILD_SCRIPT=tools/build_vita3k.sh" "-DVAR=TXK_MOLTENVK_PATH"
+              -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
+      DEPENDS txk)
+  endif()
 endif()
 
 if(BUILD_TESTING)
