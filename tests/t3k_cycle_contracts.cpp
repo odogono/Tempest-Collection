@@ -19,7 +19,12 @@
 using namespace tempest_native;
 static void require(bool value,const char* why){if(!value){std::fprintf(stderr,"cycle intent: %s\n",why);std::exit(1);}}
 static uint32_t read(NativeFrameMemory& m,uint32_t at){uint32_t value=0;require(m.read32(at,value),"valid fixture address");return value;}
-__declspec(noinline) static void color_clock_contracts(){
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void color_clock_contracts(){
     auto owned=std::make_unique<NativeFrameMemory>();auto& memory=*owned;
     // Colour effects use authored scene time, including rational rates which
     // do not divide 120. No palette changes may be caused by extra presents.

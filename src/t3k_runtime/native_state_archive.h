@@ -11,6 +11,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 namespace tempest_native {
 // Archive versions: 1 = original-cadence states; 2 (2026-12-01) adds the 120 Hz host / timing continuation.
@@ -38,14 +42,41 @@ inline uint64_t state_checksum(std::span<const uint8_t> bytes){uint64_t hash=146
 inline bool write_native_state(const std::filesystem::path& path,std::span<const uint8_t> payload,uint64_t gameIdentity,std::string& error){
     if(payload.size()>256ULL*1024*1024){error="Native state exceeds the supported size";return false;}
     StateWriter header;header.u64(0x3154534B33545054ULL);header.u32(kNativeStateVersion);header.u32(40);header.u64(gameIdentity);header.u64(payload.size());header.u64(state_checksum(payload));
-    std::error_code ec;std::filesystem::create_directories(path.parent_path(),ec);if(ec){error="Cannot create native state folder";return false;}
-    auto tmp=path;tmp+=L".tmp";
-    {std::ofstream out(tmp,std::ios::binary|std::ios::trunc);if(!out){error="Cannot create native state";return false;}
-     out.write(reinterpret_cast<const char*>(header.bytes.data()),header.bytes.size());out.write(reinterpret_cast<const char*>(payload.data()),payload.size());out.flush();if(!out){error="Cannot write native state";return false;}}
+    std::error_code ec;
+    if(!path.parent_path().empty()){std::filesystem::create_directories(path.parent_path(),ec);if(ec){error="Cannot create native state folder";return false;}}
+    auto tmp=path;tmp+=".tmp";
 #ifdef _WIN32
-    if(!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){error="Cannot replace native state";return false;}
+    {
+        bool created=false,written=false;
+        {std::ofstream out(tmp,std::ios::binary|std::ios::trunc);created=bool(out);
+         if(created){out.write(reinterpret_cast<const char*>(header.bytes.data()),header.bytes.size());out.write(reinterpret_cast<const char*>(payload.data()),payload.size());out.flush();written=bool(out);}}
+        if(!created){error="Cannot create native state";return false;}
+        if(!written){std::filesystem::remove(tmp,ec);error="Cannot write native state";return false;}
+    }
+    if(!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){std::filesystem::remove(tmp,ec);error="Cannot replace native state";return false;}
 #else
-    std::filesystem::rename(tmp,path,ec);if(ec){error="Cannot replace native state";return false;}
+    {
+        int fd=::open(tmp.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0666);
+        if(fd<0){error="Cannot create native state";return false;}
+        auto writeAll=[fd](const uint8_t* p,size_t n){
+            while(n>0){
+                ssize_t w=::write(fd,p,n);
+                if(w<0){if(errno==EINTR)continue;return false;}
+                p+=size_t(w);n-=size_t(w);
+            }
+            return true;
+        };
+        bool ok=writeAll(header.bytes.data(),header.bytes.size())&&writeAll(payload.data(),payload.size())&&::fsync(fd)==0;
+        if(::close(fd)!=0)ok=false;
+        if(!ok){std::filesystem::remove(tmp,ec);error="Cannot write native state";return false;}
+    }
+    std::filesystem::rename(tmp,path,ec);
+    if(ec){std::error_code rmEc;std::filesystem::remove(tmp,rmEc);error="Cannot replace native state";return false;}
+    {
+        const auto dir=path.parent_path().empty()?std::filesystem::path("."):path.parent_path();
+        int dfd=::open(dir.c_str(),O_RDONLY|O_DIRECTORY);
+        if(dfd>=0){::fsync(dfd);::close(dfd);}
+    }
 #endif
     error.clear();return true;
 }

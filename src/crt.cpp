@@ -373,6 +373,7 @@ void Shutdown() {
 bool Available() { return g_state != nullptr; }
 
 SDL_GPURenderState* M7State() { return g_m7_state; }
+SDL_GPURenderState* ScarState() { return g_scar_state; }
 
 void DrawScar(SDL_Renderer* r, SDL_Texture* src, const float corners[4][2], int ww, int wh, float dim,
               const Melt* melt) {
