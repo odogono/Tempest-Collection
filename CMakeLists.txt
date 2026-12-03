@@ -28,11 +28,6 @@ if(TEMPEST_T3K_ONLY)
   return()
 endif()
 
-# Remaining targets are gated on WIN32 until their macOS port issues (#4-#7) land.
-if(NOT WIN32)
-  return()
-endif()
-
 # The Virtual Jaguar core (our local branch llamasoft-jaguar), built by its own CMake module.
 set(VJ_LTO_ENABLED OFF)
 function(vj_optimise target)
@@ -44,11 +39,36 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
   target_compile_options(vj_libchdr PRIVATE -w)
 endif()
 
-add_executable(t2k WIN32 src/main.cpp src/host.cpp src/settings.cpp src/volume.cpp src/runlog.cpp src/t2k.cpp src/menu.cpp src/pixfont.cpp src/t2k_menu.cpp src/controls.cpp src/pads.cpp src/traps.cpp src/gpulog.cpp src/jagsurvey.cpp src/remaster.cpp src/perf.cpp src/xbr.cpp src/crt.cpp src/crt_menu.cpp src/t2k_native/collie.cpp src/t2k_native/flipper.cpp src/t2k_native/oracle.cpp res/t2k.rc)
+add_executable(t2k src/main.cpp src/atomic_file.cpp src/host.cpp src/settings.cpp src/volume.cpp src/runlog.cpp src/t2k.cpp src/menu.cpp src/pixfont.cpp src/t2k_menu.cpp src/controls.cpp src/pads.cpp src/traps.cpp src/gpulog.cpp src/jagsurvey.cpp src/remaster.cpp src/perf.cpp src/xbr.cpp src/crt.cpp src/crt_menu.cpp src/t2k_native/collie.cpp src/t2k_native/flipper.cpp src/t2k_native/oracle.cpp)
 target_link_libraries(t2k PRIVATE vj_core SDL3::SDL3-static)
 target_compile_definitions(t2k PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
 if(WIN32)
+  set_target_properties(t2k PROPERTIES WIN32_EXECUTABLE TRUE)
+  target_sources(t2k PRIVATE res/t2k.rc)
   target_link_libraries(t2k PRIVATE ws2_32 iphlpapi winmm)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(t2k_core_persistence_test tests/t2k_core_persistence.cpp src/atomic_file.cpp src/host.cpp)
+  target_include_directories(t2k_core_persistence_test PRIVATE src)
+  target_compile_definitions(t2k_core_persistence_test PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  target_link_libraries(t2k_core_persistence_test PRIVATE vj_core)
+  if(WIN32)
+    target_link_libraries(t2k_core_persistence_test PRIVATE ws2_32 iphlpapi winmm)
+  endif()
+  add_test(NAME t2k_core_persistence COMMAND t2k_core_persistence_test)
+
+  add_executable(t2k_gpu_pipeline_test tests/t2k_gpu_pipeline.cpp src/crt.cpp src/settings.cpp)
+  target_include_directories(t2k_gpu_pipeline_test PRIVATE src)
+  target_compile_definitions(t2k_gpu_pipeline_test PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  target_link_libraries(t2k_gpu_pipeline_test PRIVATE SDL3::SDL3-static)
+  add_test(NAME t2k_gpu_pipeline COMMAND t2k_gpu_pipeline_test)
+  set_tests_properties(t2k_gpu_pipeline PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# Remaining targets are gated on WIN32 until their macOS port issues (#5-#7) land.
+if(NOT WIN32)
+  return()
 endif()
 # Tempest Collection launcher (tempest.exe): picks a game and starts its program (t2k.exe, t3k.exe) or Steam.
 add_executable(tempest WIN32 src/launcher.cpp src/launcher_view.cpp src/pixfont.cpp src/menu.cpp src/controls.cpp src/launcher_sound.cpp src/steam_shortcut.cpp src/settings.cpp src/t3k_compress.cpp src/t3k_runtime/stb_vorbis.c res/t2k.rc)
