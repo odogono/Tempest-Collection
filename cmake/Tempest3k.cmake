@@ -1,15 +1,17 @@
 # The reconstructed game is ordinary native C++ and uses the collection's GPU
 # renderer. The disc supplies original data; no Nuance DLL or BIOS is loaded.
-add_executable(t3k WIN32 src/t3k_main.cpp
+add_executable(t3k src/t3k_main.cpp
   src/t3k_runtime/native_frame_integration.cpp src/t3k_runtime/native_frame_platform.cpp
   src/t3k_runtime/native_renderer_bridge.cpp src/t3k_runtime/disc_image.cpp
   src/t3k_runtime/stb_vorbis.c
   src/t3k_native.cpp src/t3k_scores.cpp src/t3k_menu.cpp
   src/volume.cpp src/runlog.cpp src/settings.cpp src/menu.cpp src/pixfont.cpp
-  src/controls.cpp src/pads.cpp src/crt.cpp src/crt_menu.cpp res/t2k.rc)
+  src/controls.cpp src/pads.cpp src/crt.cpp src/crt_menu.cpp)
 target_compile_definitions(t3k PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
 target_link_libraries(t3k PRIVATE SDL3::SDL3-static)
 if(WIN32)
+  set_target_properties(t3k PROPERTIES WIN32_EXECUTABLE TRUE)
+  target_sources(t3k PRIVATE res/t2k.rc)
   target_link_libraries(t3k PRIVATE winmm)
 endif()
 
@@ -18,7 +20,7 @@ if(BUILD_TESTING)
   add_executable(t3k_checkpoint_test tests/t3k_checkpoint.cpp)
   target_include_directories(t3k_checkpoint_test PRIVATE src)
   target_compile_definitions(t3k_checkpoint_test PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-  target_link_libraries(t3k_checkpoint_test PRIVATE SDL3-static)
+  target_link_libraries(t3k_checkpoint_test PRIVATE SDL3::SDL3-static)
   add_test(NAME t3k_checkpoint COMMAND t3k_checkpoint_test)
 endif()
 
@@ -79,4 +81,11 @@ if(BUILD_TESTING)
   target_compile_definitions(t3k_cycle_contracts_test PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(t3k_cycle_contracts_test PRIVATE SDL3::SDL3-static)
   add_test(NAME t3k_cycle_contracts COMMAND t3k_cycle_contracts_test)
+
+  add_executable(t3k_gpu_pipeline_test tests/t3k_gpu_pipeline.cpp src/t3k_runtime/native_renderer_bridge.cpp src/t3k_native.cpp src/crt.cpp src/settings.cpp)
+  target_include_directories(t3k_gpu_pipeline_test PRIVATE src)
+  target_compile_definitions(t3k_gpu_pipeline_test PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(t3k_gpu_pipeline_test PRIVATE SDL3::SDL3-static)
+  add_test(NAME t3k_gpu_pipeline COMMAND t3k_gpu_pipeline_test)
+  set_tests_properties(t3k_gpu_pipeline PROPERTIES SKIP_RETURN_CODE 77)
 endif()

@@ -5,7 +5,7 @@ namespace tempest_native {
 inline bool prepare_high_score_numbers(CommandMemory& m){
     const uint8_t format[]{'%', 'u',0};for(unsigned i=0;i<3;++i){uint8_t v;if(!m.read8(0x806A25B4+i,v)||v!=format[i])return false;}
     for(unsigned row=0;row<8;++row){uint32_t score;if(!m.read32(0x80113420+row*4,score))return false;
-        char number[11];auto converted=std::to_chars(number,number+11,score);if(converted.ec!=std::errc())return false;unsigned n=unsigned(converted.ptr-number),destination=0x8010C3DE+row*38;
+        char number[11];auto converted=std::to_chars(number,number+11,score);if(converted.ec!=std::errc())return false;unsigned n=unsigned(converted.ptr-number),destination=0x8010C3DE + row*38;
         for(unsigned i=0;i<n;++i)if(!write_session_byte(m,0x8003C788+i,uint8_t(number[n-1-i])))return false;
         if(!score){if(!write_session_byte(m,destination+row,'0'))return false;}
         else for(unsigned i=0;i<n;++i)if(!write_session_byte(m,destination+i,uint8_t(number[i])))return false;
