@@ -23,17 +23,28 @@
 // and its flavour written to sg_helper.txt there before Steam starts it).
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
 #include <tlhelp32.h>
+#elif defined(__APPLE__)
+#include <libproc.h>
+#include <mach-o/dyld.h>
+#include <unistd.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <cstring>
-#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -52,7 +63,7 @@ namespace {
 const char kDefaults[] =
     "# Tempest Collection launcher settings (key = value; '#' starts a comment).\n"
     "\n"
-    "# 1 = start fullscreen (F11 toggles and remembers).\n"
+    "# 1 = start fullscreen (F11 / Cmd+Ctrl+F toggles and remembers).\n"
     "fullscreen = 1\n"
     "\n"
     "# Space Giraffe flavour: acid or nuxx (UP / DOWN on its entry changes and remembers).\n"
@@ -79,7 +90,7 @@ const char kDefaults[] =
 constexpr const char* kSteamAppT4K = "688140";   // Tempest 4000 on Steam (store.steampowered.com/app/688140)
 constexpr const char* kSteamAppSG = "27800";     // Space Giraffe on Steam (store.steampowered.com/app/27800)
 
-enum class Kind { Program, Steam, NotYet, Promo };   // Promo: the MORE LLAMASOFT panel (A opens its list)
+enum class Kind { Program, Steam, NotYet, Unsupported, Promo };   // Promo: the MORE LLAMASOFT panel (A opens its list)
 
 // The MORE LLAMASOFT list: Jeff's games on Steam (by year), then the free ones on GitHub: our other two collections
 // and Frogacuda's OpenMinotaur (the Minotaur Project games natively on Windows, Android and ARM devices).
@@ -123,6 +134,62 @@ struct Game {
   fs::path exe;         // a Steam game from elsewhere (OwnCopy): the launcher runs this program itself
 };
 
+std::string Lower(std::string s) {
+  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+fs::path Utf8Path(const std::string& s) { return fs::path(reinterpret_cast<const char8_t*>(s.c_str())); }
+std::string PathUtf8(const fs::path& p) {
+  const std::u8string u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+
+// Parent folder of SDL_GetBasePath() (which ends with a trailing separator on both Windows and macOS).
+fs::path BaseParent(const fs::path& base) {
+  return base.filename().empty() ? base.parent_path().parent_path() : base.parent_path();
+}
+
+fs::path SelfExePath(const char* argv0) {
+#ifdef _WIN32
+  wchar_t self_buf[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, self_buf, MAX_PATH);
+  return fs::path(self_buf);
+#elif defined(__APPLE__)
+  uint32_t sz = 0;
+  _NSGetExecutablePath(nullptr, &sz);
+  std::string buf(sz, '\0');
+  if (sz > 0 && _NSGetExecutablePath(buf.data(), &sz) == 0) {
+    buf.resize(std::strlen(buf.c_str()));
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(Utf8Path(buf), ec);
+    return ec ? Utf8Path(buf) : p;
+  }
+  std::error_code ec;
+  fs::path p = fs::weakly_canonical(Utf8Path(argv0 ? argv0 : ""), ec);
+  return ec ? Utf8Path(argv0 ? argv0 : "") : p;
+#else
+  std::error_code ec;
+  fs::path p = fs::weakly_canonical("/proc/self/exe", ec);
+  if (!ec) return p;
+  p = fs::weakly_canonical(Utf8Path(argv0 ? argv0 : ""), ec);
+  return ec ? Utf8Path(argv0 ? argv0 : "") : p;
+#endif
+}
+
+std::string ReadFile(const fs::path& p) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return "";
+  std::string s;
+  char buf[4096];
+  while (f) {
+    f.read(buf, sizeof buf);
+    if (f.gcount() > 0) s.append(buf, size_t(f.gcount()));
+  }
+  return s;
+}
+
+#ifdef _WIN32
 // The program a Steam game runs as (the launcher waits for it to hand it the front and to come back when it quits).
 const wchar_t* SteamExe(const char* app) {
   if (std::strcmp(app, kSteamAppSG) == 0) return L"SpaceGiraffePC.exe";
@@ -145,16 +212,6 @@ HANDLE FindProcess(const wchar_t* exe) {
 }
 
 // ---- Space Giraffe: the helper (src/sg/d3d9_proxy.cpp) next to the game, and its flavour setting ----
-
-std::string ReadFile(const fs::path& p) {
-  std::string s;
-  if (FILE* f = _wfopen(p.c_str(), L"rb")) {
-    char buf[4096];
-    for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) s.append(buf, n);
-    std::fclose(f);
-  }
-  return s;
-}
 
 // The value of the first "key" "value" pair after `from` in a Steam .vdf / .acf text.
 std::string VdfValue(const std::string& s, const std::string& key, size_t from = 0) {
@@ -219,6 +276,7 @@ fs::path HostPath(std::string p) {
 // every Proton game (a non-Steam shortcut too) as STEAM_COMPAT_CLIENT_INSTALL_PATH (a Linux path).
 // LAUNCHER_NO_REGISTRY=1 skips the registry (tests of the Deck path on Windows).
 std::vector<fs::path> SteamRoots() {
+  if (const char* env = std::getenv("LAUNCHER_STEAM_ROOT"); env && *env) return {Utf8Path(env)};
   std::vector<fs::path> roots;
   if (const char* p = std::getenv("STEAM_COMPAT_CLIENT_INSTALL_PATH"); p && *p) roots.push_back(HostPath(p));
   char steam[MAX_PATH] = {};
@@ -366,12 +424,6 @@ std::string PrepareSpaceGiraffe(const fs::path& base, const std::string& flavour
 // The launcher setting naming a Steam game's program when it comes from elsewhere ("" = none).
 const char* OwnExeKey(const char* app) { return std::strcmp(app, kSteamAppSG) == 0 ? "sg_exe" : "t4k_exe"; }
 
-fs::path Utf8Path(const std::string& s) { return fs::path(reinterpret_cast<const char8_t*>(s.c_str())); }
-std::string PathUtf8(const fs::path& p) {
-  const std::u8string u = p.u8string();
-  return std::string(u.begin(), u.end());
-}
-
 // A copy found in the usual places of other stores (each drive's Amazon Games\Library, GOG Games, GOG Galaxy's
 // Games), looked up once a session; empty if none. Tempest 4000 laid out like Steam's (Win10 + Win7-8): the Win7-8
 // one under Wine (its music plays there), else Win10.
@@ -468,17 +520,94 @@ const SteamSetup kSetups[] = {
     {kSteamAppSG, "Space Giraffe", "WINEDLLOVERRIDES=\"d3d9=n,b\" %command%", "d3d9", "Space Giraffe helper\\d3d9.dll",
      "sg\\d3d9.dll"},
 };
+#else
+bool UnderWine() { return false; }
 
-std::string Lower(std::string s) {
-  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-  return s;
+std::vector<fs::path> SteamRoots() {
+  if (const char* env = std::getenv("LAUNCHER_STEAM_ROOT"); env && *env) return {Utf8Path(env)};
+  std::vector<fs::path> roots;
+  if (const char* p = std::getenv("STEAM_COMPAT_CLIENT_INSTALL_PATH"); p && *p) roots.push_back(Utf8Path(p));
+#ifdef __APPLE__
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    const fs::path mac_steam = Utf8Path(home) / "Library" / "Application Support" / "Steam";
+    std::error_code ec;
+    if (fs::is_directory(mac_steam, ec)) roots.push_back(mac_steam);
+  }
+#else
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    std::error_code ec;
+    for (const fs::path& cand : {Utf8Path(home) / ".local" / "share" / "Steam", Utf8Path(home) / ".steam" / "steam"}) {
+      if (fs::is_directory(cand, ec)) { roots.push_back(cand); break; }
+    }
+  }
+#endif
+  return roots;
 }
 
+#ifdef __APPLE__
+bool IsMacSteamRunning() {
+  int bytes = proc_listallpids(nullptr, 0);
+  if (bytes <= 0) return false;
+  std::vector<pid_t> pids(size_t(bytes / int(sizeof(pid_t))) + 64, 0);
+  bytes = proc_listallpids(pids.data(), int(pids.size() * sizeof(pid_t)));
+  if (bytes <= 0) return false;
+  const int count = bytes / int(sizeof(pid_t));
+  for (int i = 0; i < count; ++i) {
+    if (pids[i] <= 0) continue;
+    char name[256] = {};
+    if (proc_name(pids[i], name, sizeof name) > 0 && Lower(name) == "steam_osx") return true;
+  }
+  return false;
+}
+
+bool QuitMacSteam() {
+  const char* args[] = {"/usr/bin/osascript", "-e", "tell application id \"com.valvesoftware.steam\" to quit", nullptr};
+  if (SDL_Process* p = SDL_CreateProcess(args, false)) {
+    int code = 1;
+    const bool exited = SDL_WaitProcess(p, true, &code);
+    SDL_DestroyProcess(p);
+    if (exited && code == 0) return true;
+  }
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    const fs::path bin = Utf8Path(home) / "Library" / "Application Support" / "Steam" / "Steam.AppBundle" / "Steam" /
+                         "Contents" / "MacOS" / "steam_osx";
+    std::error_code ec;
+    if (fs::exists(bin, ec)) {
+      const std::string bin_s = PathUtf8(bin);
+      const char* sargs[] = {bin_s.c_str(), "-shutdown", nullptr};
+      if (SDL_Process* p = SDL_CreateProcess(sargs, false)) {
+        SDL_DestroyProcess(p);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool LaunchMacSteam() {
+  const char* args[] = {"/usr/bin/open", "-b", "com.valvesoftware.steam", nullptr};
+  if (SDL_Process* p = SDL_CreateProcess(args, false)) {
+    int code = 1;
+    const bool exited = SDL_WaitProcess(p, true, &code);
+    SDL_DestroyProcess(p);
+    if (exited && code == 0) return true;
+  }
+  const char* fallback[] = {"/usr/bin/open", "-a", "Steam", nullptr};
+  if (SDL_Process* p = SDL_CreateProcess(fallback, false)) {
+    SDL_DestroyProcess(p);
+    return true;
+  }
+  return false;
+}
+#endif
+#endif
+
 // Tempest 3000's disc: the image (.iso, or a DVD .mdf / .img: the same sectors) and the .nuz beside it, in the first
-// folder (as t3k.exe searches) that has either. `iso` is whichever uncompressed image it is.
+// folder (as t3k searches) that has either. `iso` is whichever uncompressed image it is.
 struct T3kDisc { fs::path iso, nuz; };
 T3kDisc FindT3kDisc(const fs::path& base) {
-  for (const fs::path& d : {base, base / "game", base.parent_path().parent_path() / "Nuance_067"}) {
+  const fs::path parent = BaseParent(base);
+  for (const fs::path& d : {base, base / "game", parent, parent / "game", parent / "Nuance_067"}) {
     std::error_code ec;
     fs::path iso, nuz;
     for (auto& e : fs::directory_iterator(d, ec)) {
@@ -495,11 +624,12 @@ T3kDisc FindT3kDisc(const fs::path& base) {
   return {};
 }
 
-// The game files each program needs (searched as the program itself searches: next to it and in game\). Empty when
+// The game files each program needs (searched as the program itself searches: next to it and in game/). Empty when
 // they are there, else the launcher's help lines: what is missing and where it goes. The collection ships without
 // them: the player brings their own.
 std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path& base, std::string* status) {
-  const fs::path dirs[] = {base, base / "game", base.parent_path().parent_path()};
+  const fs::path parent = BaseParent(base);
+  const fs::path dirs[] = {base, base / "game", parent, parent / "game"};
   auto any = [&](auto pred) {
     for (const fs::path& d : dirs) {
       std::error_code ec;
@@ -563,10 +693,10 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path&
     const bool firmware = fs::exists(base / "system" / "vita3k" / "vs0") ||
                           fs::exists(base / "vita_firmware" / "PSVUPDAT.PUP");
     std::vector<std::string> help;
-    if (!game) help.push_back("Needs the TxK game folder (e.g. PCSB00494, with eboot.bin) or its .pkg in game\\");
+    if (!game) help.push_back("Needs the TxK game folder (e.g. PCSB00494, with eboot.bin) or its .pkg in game/");
     if (!firmware) {
       help.push_back(std::string(game ? "Needs" : "and") + " the Vita firmware PSVUPDAT.PUP + font PSP2UPDAT.PUP");
-      help.push_back("(both free from Sony's site) in vita_firmware\\");
+      help.push_back("(both free from Sony's site) in vita_firmware/");
     }
     if (!help.empty()) help.push_back("    in " + base.string());
     return help;
@@ -575,6 +705,7 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path&
 }
 
 std::vector<Game> MakeGames(const fs::path& base) {
+#ifdef _WIN32
   std::vector<Game> g = {
       {"t81", "TEMPEST", "1981 - ARCADE", "ATARI - DAVE THEURER", Kind::Program, "t81.exe", ""},
       {"t2k", "TEMPEST 2000", "1994 - ATARI JAGUAR", "LLAMASOFT", Kind::Program, "t2k.exe", ""},
@@ -585,13 +716,32 @@ std::vector<Game> MakeGames(const fs::path& base) {
       {"more", "MORE LLAMASOFT", "JEFF MINTER'S GAMES ON STEAM", "AND OUR OTHER REMASTERED COLLECTIONS", Kind::Promo, "",
        ""},
   };
+#else
+  std::vector<Game> g = {
+      {"t81", "TEMPEST", "1981 - ARCADE", "ATARI - DAVE THEURER", Kind::Program, "t81", ""},
+      {"t2k", "TEMPEST 2000", "1994 - ATARI JAGUAR", "LLAMASOFT", Kind::Program, "t2k", ""},
+      {"t3k", "TEMPEST 3000", "2000 - NUON", "LLAMASOFT", Kind::Program, "t3k", ""},
+      {"sg", "SPACE GIRAFFE", "2008 - PC - WINDOWS ONLY", "LLAMASOFT", Kind::Unsupported, kSteamAppSG, ""},
+      {"txk", "TxK", "2014 - PS VITA", "LLAMASOFT", Kind::Program, "txk", ""},
+      {"t4k", "TEMPEST 4000", "2018 - PC - WINDOWS ONLY", "LLAMASOFT", Kind::Unsupported, kSteamAppT4K, ""},
+      {"more", "MORE LLAMASOFT", "JEFF MINTER'S GAMES ON STEAM", "AND OUR OTHER REMASTERED COLLECTIONS", Kind::Promo, "",
+       ""},
+  };
+#endif
   for (auto& x : g) {
     if (x.kind == Kind::NotYet) x.status = "coming later";
+    else if (x.kind == Kind::Unsupported) {
+      x.status = "Windows only";
+      x.help = {std::string(x.title) + " is a Windows-only PC release on Steam.",
+                "It is not supported natively on macOS.",
+                "Hide unavailable games in Settings (Back > Launcher)."};
+    }
     else if (x.kind == Kind::Program && !fs::exists(base / x.target)) x.status = std::string(x.target) + " not found";
     else if (x.kind == Kind::Program) {
       std::string status = "game files needed";
       if (!(x.help = MissingGameFiles(x.id, base, &status)).empty()) x.status = status;
     }
+#ifdef _WIN32
     else if (x.kind == Kind::Steam) {
       const SteamSetup* su = nullptr;
       for (const auto& s : kSetups)
@@ -632,10 +782,12 @@ std::vector<Game> MakeGames(const fs::path& base) {
         }
       }
     }
+#endif
   }
   return g;
 }
 
+#ifdef _WIN32
 // A process's visible top-level window, if it has one yet.
 HWND FindProcessWindow(DWORD pid) {
   struct Want { DWORD pid; HWND hwnd; } want{pid, nullptr};
@@ -683,16 +835,28 @@ bool ForceForeground(HWND me) {
 }
 
 // Starts a game program next to the launcher; returns its process handle (nullptr on failure).
-HANDLE StartProgram(const fs::path& exe) {
+HANDLE StartProgram(const fs::path& exe, const std::string& userdata_arg) {
   AllowSetForegroundWindow(ASFW_ANY);   // we have the foreground, so the game may take it
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
   std::wstring cmd = L"\"" + exe.wstring() + L"\" --from-launcher";   // (the game's menu then says "Return to launcher")
+  if (!userdata_arg.empty()) cmd += L" --userdata=\"" + Utf8Path(userdata_arg).wstring() + L"\"";
   if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return nullptr;
   CloseHandle(pi.hThread);
   return pi.hProcess;
 }
+#else
+// Starts a game program next to the launcher via SDL_CreateProcess; returns nullptr on failure.
+SDL_Process* StartProgram(const fs::path& exe, const std::string& userdata_arg) {
+  const std::string exe_s = PathUtf8(exe);
+  const std::string ud_flag = userdata_arg.empty() ? "" : ("--userdata=" + userdata_arg);
+  std::vector<const char*> args = {exe_s.c_str(), "--from-launcher"};
+  if (!ud_flag.empty()) args.push_back(ud_flag.c_str());
+  args.push_back(nullptr);
+  return SDL_CreateProcess(args.data(), false);
+}
+#endif
 
 // The view's entries for the games (their status and setup help with them).
 std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games) {
@@ -707,17 +871,19 @@ std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games) {
     e.help = g.help;
     e.ready = g.status.empty() || g.status == "setup needed" || g.store;
     if (g.kind == Kind::Promo) e.action = "SEE THE LIST";
-    if (std::strcmp(g.target, kSteamAppSG) == 0 && (g.status.empty() || g.status == "setup needed"))
+    if (g.kind == Kind::Steam && std::strcmp(g.target, kSteamAppSG) == 0 &&
+        (g.status.empty() || g.status == "setup needed"))
       e.variant = settings::Str("sg_flavour", "acid") == "acid" ? "ACID" : "NUXX";
     out.push_back(e);
   }
   return out;
 }
 
-// Can't be started here at all (left out with hide_missing): not installed, not made yet, its program missing. A Steam
-// game that is installed but not set up stays (it still starts).
+// Can't be started here at all (left out with hide_missing): not installed, not made yet, unsupported on this OS, or
+// its program/files missing. A Steam game that is installed but not set up stays (it still starts).
 bool Missing(const Game& g) {
-  return g.store || g.kind == Kind::NotYet || (g.kind == Kind::Program && !g.status.empty());
+  return g.store || g.kind == Kind::NotYet || g.kind == Kind::Unsupported ||
+         (g.kind == Kind::Program && !g.status.empty());
 }
 
 // The first open pad (the settings menu reads its held buttons).
@@ -734,6 +900,7 @@ SDL_Gamepad* FirstPad() {
 enum LauncherAction : int { kCompressDisc = menu::kGameAction, kDeleteIso, kAskDiscAgain, kPickSG, kPickT4K,
                             kSteamSG, kSteamT4K };
 
+#ifdef _WIN32
 // The file dialog's answer (SDL calls back on its own thread): the chosen program, read by the main loop.
 struct ExePick {
   std::mutex lock;
@@ -746,6 +913,7 @@ void SDLCALL OnExePicked(void*, const char* const* files, int) {
   g_pick.path = files && files[0] ? files[0] : "";
   g_pick.done = true;
 }
+#endif
 
 }  // namespace
 
@@ -759,6 +927,8 @@ int main(int argc, char** argv) {
   // compression>, and
   // --prompt-shots=<prefix> saves <prefix>N.bmp of each question (and the progress every 5 s); exits at the start warp.
   std::string answers_arg, prompt_shots;
+  std::string userdata_arg;
+  int win_w = 0, win_h = 0;
   int menu_test = 0;
   int more_test = -1;
   std::string menu_action;
@@ -772,6 +942,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]).rfind("--compress-test=", 0) == 0) compress_test = argv[i] + 16;
     if (std::string(argv[i]).rfind("--answers=", 0) == 0) answers_arg = argv[i] + 10;
     if (std::string(argv[i]).rfind("--prompt-shots=", 0) == 0) prompt_shots = argv[i] + 15;
+    if (std::string(argv[i]).rfind("--userdata=", 0) == 0) userdata_arg = argv[i] + 11;
+    if (std::string(argv[i]).rfind("--winsize=", 0) == 0) std::sscanf(argv[i] + 10, "%dx%d", &win_w, &win_h);
     if (std::string(argv[i]) == "--menu") menu_test = 1;       // the settings menu open at start (tests)
     if (std::string(argv[i]) == "--menu=all") menu_test = 2;   // ... with every section open
     if (std::string(argv[i]).rfind("--more=", 0) == 0) more_test = std::atoi(argv[i] + 7);   // the list open, row N
@@ -779,33 +951,46 @@ int main(int argc, char** argv) {
     // --prompt-shots as --press-start)
     if (std::string(argv[i]).rfind("--menu-action=", 0) == 0) menu_action = argv[i] + 14;
   }
+  const char* base_cstr = SDL_GetBasePath();
+  const fs::path base = base_cstr ? Utf8Path(base_cstr) : fs::current_path();
+  const fs::path sndfile_hint =
+#ifdef _WIN32
+      base / "libsndfile_x64.dll";
+#else
+      base;
+#endif
   // --compress-test=<iso>: compress it to <iso>.nuz without the window (tests), print the result, exit
   if (!compress_test.empty()) {
-    const fs::path iso(compress_test);
+    const fs::path iso = Utf8Path(compress_test);
     t3kc::Job job;
     const uint64_t t0 = SDL_GetTicks();
-    t3kc::Start(&job, iso, fs::path(iso).replace_extension(".nuz"),
-                fs::path(SDL_GetBasePath()) / "libsndfile_x64.dll");
+    t3kc::Start(&job, iso, fs::path(iso).replace_extension(".nuz"), sndfile_hint);
     while (job.phase != 3) SDL_Delay(100);
     job.worker.join();
     std::fprintf(stderr, "compress test: %s in %.1f s %s\n", job.ok ? "ok" : "FAILED", (SDL_GetTicks() - t0) / 1000.0,
                  job.error.c_str());
     return job.ok ? 0 : 1;
   }
+#ifdef _WIN32
   SetProcessDPIAware();
   // The Deck: the pad must reach the launcher after a Steam game even before it has input focus (see bg_ok).
   if (UnderWine()) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+#elif defined(__APPLE__)
+  // Borderless desktop fullscreen stays seamlessly underneath spawned games without macOS Space-swipe animations.
+  SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+#endif
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  const fs::path base(SDL_GetBasePath());
-  const fs::path udir = base / "userdata";
+  const fs::path udir = userdata_arg.empty() ? (base / "userdata") : Utf8Path(userdata_arg);
   fs::create_directories(udir);
   settings::SetDefaultText(kDefaults);
-  settings::Load((udir / "launcher_settings.txt").string());
+  settings::Load(PathUtf8(udir / "launcher_settings.txt"));
 
-  SDL_Window* win = SDL_CreateWindow("Tempest Collection", 1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  const int init_w = win_w > 0 ? win_w : 1280;
+  const int init_h = win_h > 0 ? win_h : 720;
+  SDL_Window* win = SDL_CreateWindow("Tempest Collection", init_w, init_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   SDL_Renderer* ren = win ? SDL_CreateRenderer(win, nullptr) : nullptr;
   if (!ren) {
     std::fprintf(stderr, "window: %s\n", SDL_GetError());
@@ -813,10 +998,11 @@ int main(int argc, char** argv) {
   }
   SDL_SetRenderVSync(ren, 1);
   SDL_HideCursor();   // pad / keyboard only
-  if (settings::Num("fullscreen", 1) != 0) SDL_SetWindowFullscreen(win, true);
+  if (win_w <= 0 && win_h <= 0 && settings::Num("fullscreen", 1) != 0) SDL_SetWindowFullscreen(win, true);
 
-  // the art: art\ next to the program (the play folder), else the repo's art\panels (build\tempest.exe)
-  const fs::path art = fs::exists(base / "art") ? base / "art" : base / ".." / "art" / "panels";
+  // the art: art/ next to the program (the play folder), else the repo's art/panels (build/tempest)
+  const fs::path repo_parent = BaseParent(base);
+  const fs::path art = fs::exists(base / "art") ? base / "art" : repo_parent / "art" / "panels";
   lview::Init(ren, art);
   std::vector<Game> games;
   int sel = 0;
@@ -834,9 +1020,9 @@ int main(int argc, char** argv) {
     lview::SetEntries(ViewEntries(games));
   };
   reload_games();
-  // the stings: each game's lane click on selecting it, its death on starting it (sounds\ or the repo's art\sounds)
+  // the stings: each game's lane click on selecting it, its death on starting it (sounds/ or the repo's art/sounds)
   {
-    const fs::path snd = fs::exists(base / "sounds") ? base / "sounds" : base / ".." / "art" / "sounds";
+    const fs::path snd = fs::exists(base / "sounds") ? base / "sounds" : repo_parent / "art" / "sounds";
     std::vector<std::string> ids;
     for (const Game& g : MakeGames(base)) ids.push_back(g.id);   // (every game: hidden ones may come back)
     const int n = lsound::Init(snd, ids);
@@ -844,11 +1030,10 @@ int main(int argc, char** argv) {
   }
   if (select_arg >= 0 && select_arg < int(games.size())) sel = select_arg;
   std::string message;
+#ifdef _WIN32
   HANDLE child = nullptr;
   uint64_t child_started = 0, child_first_push = 0;
   int child_pushed = 0;        // times the game's window was brought to the front
-  std::string starting;        // "Starting TxK..." shown underneath while the game loads
-  uint64_t ignore_until = 0;   // input that arrives just after a game quits is not for us
   const wchar_t* steam_wait = nullptr;   // a Steam game's program we wait to appear (then it is `child`)
   uint64_t steam_wait_start = 0, last_push = 0;
   // Under Proton (the Deck): a started Steam game is watched in Linux's process list; when it ends the launcher takes
@@ -859,6 +1044,12 @@ int main(int argc, char** argv) {
   uint64_t deck_start = 0, deck_check = 0;
   bool deck_seen = false, bg_ok = true;
   int deck_misses = 0;
+#else
+  SDL_Process* child_proc = nullptr;
+  std::string child_name;
+#endif
+  std::string starting;        // "Starting TxK..." shown underneath while the game loads
+  uint64_t ignore_until = 0;   // input that arrives just after a game quits is not for us
   float stick_y = 0.f;
   bool running = true;
   uint64_t last_frame = 0;
@@ -876,13 +1067,19 @@ int main(int argc, char** argv) {
     message.clear();
     if (g.store) {   // not installed: its Steam store page
       const std::string url = std::string("steam://store/") + g.target;
-      message = SDL_OpenURL(url.c_str()) ? "opening the Steam store page..." : "could not open Steam";
+      if (std::getenv("LAUNCHER_DRY_URL")) {
+        std::fprintf(stderr, "launcher: would open %s\n", url.c_str());
+        message = "opening the Steam store page...";
+      } else {
+        message = SDL_OpenURL(url.c_str()) ? "opening the Steam store page..." : "could not open Steam";
+      }
       return;
     }
     if (!g.status.empty() && g.status != "setup needed") {   // (setup needed: it starts without the helper)
       message = std::string(g.title) + ": " + g.status;
       return;
     }
+#ifdef _WIN32
     if (g.kind == Kind::Steam && !g.exe.empty()) {   // from elsewhere: the helper next to it, then run it ourselves
       const bool sg = std::strcmp(g.target, kSteamAppSG) == 0;
       const std::string err = sg ? PrepareSpaceGiraffe(base, settings::Str("sg_flavour", "acid"), g.exe)
@@ -962,10 +1159,17 @@ int main(int argc, char** argv) {
       }
       return;
     }
+#endif
+    const fs::path prog = base / g.target;
+    if (std::getenv("LAUNCHER_DRY_URL")) {   // tests: log what we would start without spawning a child process
+      std::fprintf(stderr, "launcher: would run %s --from-launcher\n", PathUtf8(prog).c_str());
+      return;
+    }
     // The launcher stays underneath the game: draw "Starting ..." first (a black screen while the game loads).
     starting = std::string("STARTING ") + g.title + "...";
     draw_starting();
-    child = StartProgram(base / g.target);
+#ifdef _WIN32
+    child = StartProgram(prog, userdata_arg);
     if (!child) {
       starting.clear();
       message = std::string("could not start ") + g.target;
@@ -973,11 +1177,20 @@ int main(int argc, char** argv) {
     }
     child_started = SDL_GetTicksNS();
     child_pushed = 0;
+#else
+    child_proc = StartProgram(prog, userdata_arg);
+    if (!child_proc) {
+      starting.clear();
+      message = std::string("could not start ") + g.target;
+      return;
+    }
+    child_name = g.target;
+#endif
   };
   // ---- Steam: add the collection (Y) / its library art ----
-  wchar_t self_buf[MAX_PATH] = {};
-  GetModuleFileNameW(nullptr, self_buf, MAX_PATH);
-  const fs::path self_exe(self_buf);
+  const fs::path self_exe = SelfExePath(argc > 0 ? argv[0] : nullptr);
+  std::vector<std::string> steam_match_names;
+  const fs::path steam_target = steamsc::ResolveTarget(self_exe, &steam_match_names);
   // ---- MORE LLAMASOFT: the list (A on its panel), A on a row opens the page ----
   bool more_open = false;
   int more_sel = 0;
@@ -1001,11 +1214,11 @@ int main(int argc, char** argv) {
     else if (!SDL_OpenURL(url.c_str())) { more_msg = "could not open " + url; return; }
     more_msg = m.app ? "opening the Steam page..." : "opening the project page...";
   };
-  const fs::path steam_art = fs::exists(base / "steam_art") ? base / "steam_art" : base / ".." / "art" / "steam";
+  const fs::path steam_art = fs::exists(base / "steam_art") ? base / "steam_art" : repo_parent / "art" / "steam";
   steamsc::Shortcut shortcut;
   uint64_t steam_confirm_until = 0;   // "press Y again" (Steam is running and has to close)
   auto refresh_steam = [&] {
-    shortcut = steamsc::Find(SteamRoots(), self_exe.filename().wstring());
+    shortcut = steamsc::Find(SteamRoots(), steam_match_names);
     std::string hint;
     if (!shortcut.config.empty() && fs::exists(steam_art)) {
       if (shortcut.found) hint = "Y  STEAM ART";
@@ -1027,8 +1240,9 @@ int main(int argc, char** argv) {
       message = "add TempestCollection.exe to Steam in desktop mode";
       return;
     }
-    const fs::path steam_exe = SteamExePath();
     bool reopen = false;
+#ifdef _WIN32
+    const fs::path steam_exe = SteamExePath();
     HANDLE running_steam = std::getenv("LAUNCHER_STEAM_NOT_RUNNING") ? nullptr : FindProcess(L"steam.exe");   // (tests)
     if (HANDLE h = running_steam) {   // Steam keeps the list in memory: it has to close first
       CloseHandle(h);
@@ -1056,9 +1270,43 @@ int main(int argc, char** argv) {
       SDL_Delay(1000);   // (its last writes)
       reopen = true;
     }
-    std::string err = steamsc::Add(shortcut, "Tempest Collection", self_exe, self_exe);
+    const fs::path steam_icon = self_exe;
+#elif defined(__APPLE__)
+    const bool steam_running = !std::getenv("LAUNCHER_STEAM_NOT_RUNNING") && IsMacSteamRunning();
+    if (steam_running) {
+      const uint64_t now = SDL_GetTicksNS();
+      if (now > steam_confirm_until) {
+        steam_confirm_until = now + 6000000000ull;
+        message = "Steam closes for a moment to add it - press Y again";
+        return;
+      }
+      steam_confirm_until = 0;
+      if (!QuitMacSteam()) { message = "could not close Steam"; return; }
+      const uint64_t t0 = SDL_GetTicksNS();
+      bool closed = false;
+      while (SDL_GetTicksNS() - t0 < 40000000000ull) {   // up to 40 s
+        lview::DrawStarting(ren, -1, "CLOSING STEAM...");
+        SDL_RenderPresent(ren);
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {}
+        SDL_Delay(250);
+        if (!IsMacSteamRunning()) { closed = true; break; }
+      }
+      if (!closed) { message = "Steam did not close - try again with Steam closed"; return; }
+      SDL_Delay(1000);   // (its last writes)
+      reopen = true;
+    }
+    const fs::path steam_icon = fs::exists(steam_art / "icon_256.png") ? (steam_art / "icon_256.png") : fs::path{};
+#else
+    const fs::path steam_icon = fs::exists(steam_art / "icon_256.png") ? (steam_art / "icon_256.png") : fs::path{};
+#endif
+    std::string err = steamsc::Add(shortcut, "Tempest Collection", steam_target, steam_icon);
     if (err.empty()) err = steamsc::WriteArt(shortcut, steam_art);
+#ifdef _WIN32
     if (reopen && !steam_exe.empty()) RunDetached(steam_exe, L"");
+#elif defined(__APPLE__)
+    if (reopen) LaunchMacSteam();
+#endif
     message = err.empty() ? "added to Steam as Tempest Collection" : err;
     refresh_steam();
   };
@@ -1113,7 +1361,7 @@ int main(int argc, char** argv) {
     if (ask == Ask::Compress) {
       if (yes) {
         job = std::make_unique<t3kc::Job>();
-        t3kc::Start(job.get(), disc.iso, disc.nuz, base / "libsndfile_x64.dll");
+        t3kc::Start(job.get(), disc.iso, disc.nuz, sndfile_hint);
         ask = Ask::Compressing;
       } else {
         ask = Ask::None;
@@ -1165,7 +1413,7 @@ int main(int argc, char** argv) {
   };
   // UP / DOWN: the selected game's variant (Space Giraffe's flavour).
   auto variant = [&](int) {
-    if (std::strcmp(games[sel].target, kSteamAppSG) != 0) return;
+    if (games[sel].kind != Kind::Steam || std::strcmp(games[sel].target, kSteamAppSG) != 0) return;
     settings::Save("sg_flavour", settings::Str("sg_flavour", "acid") == "acid" ? "nuxx" : "acid");
     lview::SetEntries(ViewEntries(games));
     message.clear();
@@ -1198,11 +1446,13 @@ int main(int argc, char** argv) {
     p.Button("Ask about the disc again on start", kAskDiscAgain)->when = [&] {
       return disc_iso && (settings::Num("t3k_offer_compress", 1) == 0 || settings::Num("t3k_offer_delete", 1) == 0);
     };
+#ifdef _WIN32
     p.Header("GAMES FROM OUTSIDE STEAM");   // (Amazon, GOG, a backup: the launcher runs the program itself)
     p.Button("Space Giraffe: choose its program (.exe)", kPickSG, true);
     p.Button("  Space Giraffe: use Steam's again", kSteamSG)->when = [] { return !settings::Str("sg_exe", "").empty(); };
     p.Button("Tempest 4000: choose its program (.exe)", kPickT4K, true);
     p.Button("  Tempest 4000: use Steam's again", kSteamT4K)->when = [] { return !settings::Str("t4k_exe", "").empty(); };
+#endif
     p.Header("");
     p.ResetAll();
     p.Button("Quit the collection", menu::kQuit, true);
@@ -1241,16 +1491,23 @@ int main(int argc, char** argv) {
     steam_button();
     std::fprintf(stderr, "launcher: steam button: %s\n", message.c_str());
   }
+#ifdef _WIN32
   HWND me = static_cast<HWND>(
       SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-  // After a game exits: keep taking the front back for a few seconds (Steam raises its own window just after its
-  // game closes), until we have held it for a moment.
+#endif
+  // After a game exits: keep taking the front back for a few seconds until we have held focus for a moment.
   uint64_t reclaim_until = 0, reclaim_last = 0, front_since = 0;
   auto reclaim_front = [&] {
     reclaim_until = SDL_GetTicksNS() + 6000000000ull;
     reclaim_last = front_since = 0;
   };
+  auto toggle_fullscreen = [&] {
+    const bool on = !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN);
+    SDL_SetWindowFullscreen(win, on);
+    settings::Save("fullscreen", on ? "1" : "0");
+  };
   while (running) {
+#ifdef _WIN32
     if (reclaim_until && !child && !steam_wait) {
       const uint64_t now = SDL_GetTicksNS();
       if (now > reclaim_until) {
@@ -1355,6 +1612,48 @@ int main(int argc, char** argv) {
     // Input is ours when the window has focus, or (the Deck) when no Steam game may be running.
     const bool focused = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
     const bool pad_ours = !(deck_exe && deck_seen) && (focused || bg_ok);
+#else
+    if (reclaim_until && !child_proc) {
+      const uint64_t now = SDL_GetTicksNS();
+      if (now > reclaim_until) {
+        reclaim_until = 0;
+      } else if ((SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0) {
+        if (!front_since) front_since = now;
+        else if (now - front_since > 500000000ull) reclaim_until = 0;   // held: done
+      } else if (now - reclaim_last > 250000000ull) {
+        front_since = 0;
+        reclaim_last = now;
+        SDL_RaiseWindow(win);
+        if (autostart >= 0) std::fprintf(stderr, "launcher: raising launcher window\n");
+      }
+    }
+    if (child_proc) {   // a game is running on top: wait for it, then restore focus to the launcher
+      int exit_code = 0;
+      if (SDL_WaitProcess(child_proc, false, &exit_code)) {
+        SDL_DestroyProcess(child_proc);
+        child_proc = nullptr;
+        starting.clear();
+        reload_games();
+        SDL_RaiseWindow(win);
+        reclaim_front();
+        ignore_until = SDL_GetTicksNS() + 400000000ull;
+        if (exit_code != 0) message = child_name + " exited with code " + std::to_string(exit_code);
+        if (autostart >= 0)
+          std::fprintf(stderr, "launcher: %s exited (code %d), launcher to the front\n", child_name.c_str(), exit_code);
+        child_name.clear();
+      } else {
+        SDL_Delay(50);
+      }
+      SDL_Event e;
+      while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_EVENT_QUIT) running = false;
+        else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
+      }
+      continue;
+    }
+    const bool focused = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    const bool pad_ours = focused;
+#endif
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
       const bool live = SDL_GetTicksNS() >= ignore_until && (e.type == SDL_EVENT_KEY_DOWN ? focused : pad_ours);
@@ -1400,12 +1699,16 @@ int main(int argc, char** argv) {
           case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: request_start(sel); break;
           case SDL_SCANCODE_S: steam_button(); break;
           case SDL_SCANCODE_ESCAPE: if (!e.key.repeat && pending < 0) open_menu(); break;
-          case SDL_SCANCODE_F11: {
-            const bool on = !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN);
-            SDL_SetWindowFullscreen(win, on);
-            settings::Save("fullscreen", on ? "1" : "0");
+          case SDL_SCANCODE_F11:
+            toggle_fullscreen();
             break;
-          }
+#ifdef __APPLE__
+          case SDL_SCANCODE_F:
+            if ((e.key.mod & SDL_KMOD_GUI) && (e.key.mod & SDL_KMOD_CTRL) &&
+                !(e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
+              toggle_fullscreen();
+            break;
+#endif
           default: break;
         }
       } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && live) {
@@ -1438,14 +1741,12 @@ int main(int argc, char** argv) {
       const int action = menu::Update(nav, SDL_GetTicksNS());
       switch (action) {
         case menu::kQuit: running = false; break;
-        case menu::kToggleFullscreen: {
-          const bool on = !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN);
-          SDL_SetWindowFullscreen(win, on);
-          settings::Save("fullscreen", on ? "1" : "0");
+        case menu::kToggleFullscreen:
+          toggle_fullscreen();
           break;
-        }
         case kCompressDisc: ask_from_menu(Ask::Compress); break;
         case kDeleteIso: ask_from_menu(Ask::Delete); break;
+#ifdef _WIN32
         case kPickSG:
         case kPickT4K: {
           const char* app = action == kPickSG ? kSteamAppSG : kSteamAppT4K;
@@ -1473,6 +1774,7 @@ int main(int argc, char** argv) {
           menu::Toast(std::string(action == kSteamSG ? "Space Giraffe" : "Tempest 4000") + " starts in Steam again",
                       SDL_GetTicksNS());
           break;
+#endif
         case kAskDiscAgain:
           settings::Save("t3k_offer_compress", "1");
           settings::Save("t3k_offer_delete", "1");
@@ -1483,6 +1785,7 @@ int main(int argc, char** argv) {
       if (!menu::IsOpen()) ignore_until = SDL_GetTicksNS() + 150000000ull;   // (the closing press is not for us)
     }
     apply_settings();
+#ifdef _WIN32
     {   // a program chosen in the file dialog
       std::string app, path;
       {
@@ -1504,6 +1807,7 @@ int main(int argc, char** argv) {
           message += " - its usual program is " + PathUtf8(fs::path(expect));
       }
     }
+#endif
     if (ask == Ask::Compressing && job && job->phase == 3) {   // the compression finished
       job->worker.join();
       const bool ok = job->ok;
@@ -1598,6 +1902,11 @@ int main(int argc, char** argv) {
     }
     SDL_RenderPresent(ren);
   }
+#ifdef _WIN32
+  if (child) CloseHandle(child);
+#else
+  if (child_proc) SDL_DestroyProcess(child_proc);
+#endif
   lview::Shutdown();
   lsound::Shutdown();
   SDL_DestroyRenderer(ren);

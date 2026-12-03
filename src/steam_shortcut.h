@@ -20,9 +20,14 @@ struct Shortcut {
   std::filesystem::path config;   // userdata\<account>\config (empty: no Steam account found)
 };
 
-// Looks for our program (by file name, e.g. TempestCollection.exe) among the shortcuts of the most recent account.
-// roots = Steam's install folders (the launcher's SteamRoots).
-Shortcut Find(const std::vector<std::filesystem::path>& roots, const std::wstring& exe_name);
+// Looks for our program (by any of the candidate file names, e.g. TempestCollection.exe or TempestCollection.app /
+// tempest) among the shortcuts of the most recent account. roots = Steam's install folders (the launcher's SteamRoots).
+Shortcut Find(const std::vector<std::filesystem::path>& roots, const std::vector<std::string>& exe_names);
+Shortcut Find(const std::vector<std::filesystem::path>& roots, const std::string& exe_name);
+
+// Resolves the shortcut target path for self_exe: on macOS, if self_exe lives inside <Name>.app/Contents/MacOS/<bin>,
+// returns <Name>.app; otherwise returns self_exe. Also returns all candidate names that Find() should match.
+std::filesystem::path ResolveTarget(const std::filesystem::path& self_exe, std::vector<std::string>* match_names = nullptr);
 
 // Adds the shortcut (Steam must be closed): name, the exe and its folder, the icon. Returns "" or an error.
 std::string Add(Shortcut& sc, const std::string& name, const std::filesystem::path& exe,
