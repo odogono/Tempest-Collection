@@ -41,9 +41,11 @@ inline bool FileMtime(const std::filesystem::path& p, std::time_t* out) {
 struct Eeprom {
   std::filesystem::path path;
   std::vector<uint8_t> last;
+  std::string last_err;
 
   void Load(const std::filesystem::path& dir) {
     path = dir / "tempest2000.eeprom";
+    last_err.clear();
     size_t n = 0;
     uint8_t* mem = host::SaveRam(&n);
     // No file yet: keep the core's all-zero buffer. Not 0xFF like a factory-blank chip: the game's eepromsave
@@ -63,8 +65,19 @@ struct Eeprom {
     size_t n = 0;
     uint8_t* mem = host::SaveRam(&n);
     if (!mem || !n || (last.size() == n && std::memcmp(last.data(), mem, n) == 0)) return true;
-    if (!atomic_file::WriteWithBackup(path, mem, n, err)) return false;
+    std::string msg;
+    const atomic_file::WriteResult res = atomic_file::WriteWithBackupDetailed(path, mem, n, &msg);
+    if (res != atomic_file::WriteResult::kOk) {
+      if (msg != last_err) {
+        std::fprintf(stderr, "eeprom: save %s failed: %s\n", path.string().c_str(), msg.c_str());
+        last_err = msg;
+      }
+      if (err) *err = msg;
+      return false;
+    }
+    last_err.clear();
     last.assign(mem, mem + n);
+    if (err) err->clear();
     return true;
   }
 };
@@ -95,9 +108,18 @@ inline bool SaveStateSlot(const std::filesystem::path& dir, int slot, std::strin
   auto st = host::SaveState();
   if (st.empty()) {
     if (err) *err = "core returned empty state";
+    std::fprintf(stderr, "state: slot %d save failed: core returned empty state\n", slot);
     return false;
   }
-  return atomic_file::Write(StatePath(dir, slot), st.data(), st.size(), err);
+  std::string msg;
+  const atomic_file::WriteResult res = atomic_file::WriteDetailed(StatePath(dir, slot), st.data(), st.size(), &msg);
+  if (res != atomic_file::WriteResult::kOk) {
+    std::fprintf(stderr, "state: slot %d save failed: %s\n", slot, msg.c_str());
+    if (err) *err = msg;
+    return false;
+  }
+  if (err) err->clear();
+  return true;
 }
 
 inline bool LoadStateSlot(const std::filesystem::path& dir, int slot) {
