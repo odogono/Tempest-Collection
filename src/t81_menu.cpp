@@ -39,6 +39,7 @@ void Install(bool from_launcher) {
   p.Header("CONTROLS");
   p.Choice("Controller", "controller", {"auto"}, {"Any (last used)"})->refresh = pads::FillChoice;
   p.Number("Spinner speed (left stick / d-pad)", "spinner_speed", 0.2, 3.0, 0.1, "%.1f", 1.0);
+  p.Number("Mouse / trackpad speed (0 = off)", "mouse_speed", 0.0, 4.0, 0.1, "%.1f", 1.0);
   p.Binds();
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);

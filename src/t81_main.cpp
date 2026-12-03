@@ -48,6 +48,7 @@
 #include "settings.h"
 #include "volume.h"
 #include "t81_menu.h"
+#include "t81_persist.h"
 #include "t81_vectors.h"
 
 namespace fs = std::filesystem;
@@ -58,12 +59,14 @@ const char* kDefaults = R"(# Tempest (1981 arcade) settings.
 
 # Version (MAME's sets in a merged tempest.zip): tempest (rev 3) or temptube (Tempest Tubes, a 1981 hack of rev 3).
 version = tempest
-# 1 = start fullscreen (F11 toggles and saves it).
+# 1 = start fullscreen (F11 / Cmd+Ctrl+F toggles and saves it).
 fullscreen = 1
 # 1 = wait for the display when presenting (no tearing).
 vsync = 1
 # Spinner (left stick / d-pad): how fast the claw goes round at full push.
 spinner_speed = 1.0
+# Mouse / trackpad spinner sensitivity (0 = off). Left click = fire, right click = Superzapper.
+mouse_speed = 1.0
 # Picture scaling to the window: smooth (bilinear) or sharp (nearest pixel). Only for MAME's picture.
 picture_filter = smooth
 
@@ -92,6 +95,8 @@ mame_rotation_mode = internal
 mame_alternate_renderer = enabled
 mame_altres = 1920x1440
 mame_mouse_enable = enabled
+# Arcade cabinet (no software lists): prevents MAME from misreading a parent folder named "tempest/" as a console system.
+mame_softlists_enable = disabled
 )";
 
 struct Shot { int frame; std::string path; };
@@ -148,79 +153,6 @@ std::string VersionSetting() {
     if (v == k) return v;
   return "tempest";
 }
-std::string VersionPath(const std::string& tempest_zip, const std::string& set) {
-  return (fs::path(tempest_zip).parent_path() / (set + ".zip")).string();
-}
-
-// The CRC32s in a zip's central directory (empty when it isn't one).
-std::vector<uint32_t> ZipCrcs(const fs::path& zip) {
-  std::vector<uint32_t> out;
-  std::ifstream f(zip, std::ios::binary);
-  if (!f) return out;
-  std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});
-  auto u16 = [&](size_t i) { return uint32_t(d[i] | d[i + 1] << 8); };
-  auto u32 = [&](size_t i) { return u16(i) | u16(i + 2) << 16; };
-  size_t eocd = std::string::npos;
-  for (size_t i = d.size() >= 22 ? d.size() - 22 : 0; i + 22 <= d.size() && i != size_t(-1); --i)
-    if (u32(i) == 0x06054b50) { eocd = i; break; }
-  if (eocd == std::string::npos) return out;
-  size_t p = u32(eocd + 16);
-  for (uint32_t n = u16(eocd + 10); n > 0 && p + 46 <= d.size() && u32(p) == 0x02014b50; --n) {
-    out.push_back(u32(p + 16));
-    p += 46 + u16(p + 28) + u16(p + 30) + u16(p + 32);
-  }
-  return out;
-}
-
-// Are a version's ROMs there (by CRC, MAME's driver tempest.cpp)? In tempest.zip (a merged set) or <set>.zip (split).
-// MAME can't be asked: a set with missing files is a fatal error it doesn't recover from (a second load crashed).
-bool VersionPresent(const std::string& tempest_zip, const std::string& set) {
-  // the PROMs both need (the vector generator's and the mathbox's)
-  std::vector<uint32_t> need = {0x5903af03, 0x8b04f921, 0x2af82e87, 0xb31f6e24, 0x8119b847, 0x09f5a4d5, 0x823b61ae,
-                                0x276eadd5};
-  if (set == "tempest") {   // the revised boards' 4 KB program ROMs + vector ROM
-    need.insert(need.end(), {0x1d0cc503, 0xc88e3524, 0xa4b2ce3f, 0x65a9a9f9, 0xde4e9e34, 0x9995256d});
-  } else if (set == "temptube") {   // the first boards' 2 KB ROMs (rev 3) with the hack's web ROM (tube-118)
-    need.insert(need.end(), {0x65d61fe7, 0x11077375, 0xf3e2827a, 0xaeb0f7e9, 0xef2eb645, 0xcefb03f0, 0xa4de050f,
-                             0x35619648, 0x73d38e47, 0x707bd5c3, 0x29f7e937, 0xc16ec351});
-  } else {
-    return false;
-  }
-  std::vector<uint32_t> have = ZipCrcs(tempest_zip);
-  const std::vector<uint32_t> own = ZipCrcs(VersionPath(tempest_zip, set));
-  have.insert(have.end(), own.begin(), own.end());
-  for (uint32_t c : need)
-    if (std::find(have.begin(), have.end(), c) == have.end()) {
-      std::fprintf(stderr, "version %s: a ROM with CRC %08x is missing\n", set.c_str(), c);
-      return false;
-    }
-  return true;
-}
-
-// The romset: tempest.zip (MAME's current set: parent rev 3 plus the clones).
-std::string FindRomset(const std::string& given) {
-  if (!given.empty()) return given;
-  const fs::path base(SDL_GetBasePath());
-  for (const fs::path& d : {base, base / "game", base.parent_path().parent_path()})
-    if (fs::exists(d / "tempest.zip")) return (d / "tempest.zip").string();
-  return {};
-}
-
-// The spinner: relative movement a frame from the stick (with a curve, so small pushes are fine control) and the
-// d-pad / arrow keys (full speed). 4.8 units a frame at speed 1 and full push (the owner's pick: the first default
-// of 12 was far too quick). The fraction carries over between frames, so slow turns still move.
-int SpinDelta(float stick_x, bool left, bool right) {
-  static double carry = 0;
-  float x = std::fabs(stick_x) < 0.15f ? 0.f : stick_x;
-  if (x != 0.f) x = (x > 0 ? 1.f : -1.f) * std::pow((std::fabs(x) - 0.15f) / 0.85f, 1.5f);
-  if (left) x = -1.f;
-  if (right) x = 1.f;
-  if (x == 0.f) { carry = 0; return 0; }
-  const double want = x * 4.8 * settings::Num("spinner_speed", 1.0) + carry;
-  const int d = int(want);   // toward zero; the rest waits for the next frame
-  carry = want - d;
-  return d;
-}
 
 uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   uint16_t b = t81_menu::PadButtons(controls::Held(pad));
@@ -234,43 +166,34 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   return b;
 }
 
-fs::path StatePath(const fs::path& dir) {   // per version: t81_slot1.state (the main set), t81_temptube_slot1.state
-  const std::string set = g_set == "tempest" ? "" : g_set + "_";
-  return dir / "states" / ("t81_" + set + "slot" + std::to_string(int(settings::Num("state_slot", 1))) + ".state");
+fs::path StatePath(const fs::path& dir) {
+  return t81_persist::StatePath(dir, g_set, int(settings::Num("state_slot", 1)));
 }
 
 std::string SlotInfo(const fs::path& dir) {
-  std::error_code ec;
-  auto p = StatePath(dir);
-  std::string slot = "slot " + std::to_string(int(settings::Num("state_slot", 1)));
-  if (!fs::exists(p, ec)) return slot + ": empty";
-  auto t = std::chrono::clock_cast<std::chrono::system_clock>(fs::last_write_time(p, ec));
-  std::time_t tt = std::chrono::system_clock::to_time_t(t);
-  char buf[64];
-  std::strftime(buf, sizeof buf, "%d %b %H:%M", std::localtime(&tt));
-  return slot + ": " + buf;
+  return t81_persist::SlotInfo(dir, g_set, int(settings::Num("state_slot", 1)));
 }
 
 bool SaveStateFile(const fs::path& path) {
   std::vector<uint8_t> st;
   if (!lr::SaveState(st)) return false;
-  std::error_code ec;
-  fs::create_directories(path.parent_path(), ec);
-  std::ofstream o(path, std::ios::binary);
-  o.write(reinterpret_cast<const char*>(st.data()), std::streamsize(st.size()));
-  return bool(o);
+  std::string err;
+  if (!t81_persist::SaveStateBytes(path, st.data(), st.size(), &err)) {
+    std::fprintf(stderr, "state: save %s failed: %s\n", path.string().c_str(), err.c_str());
+    return false;
+  }
+  return true;
 }
 
 bool LoadStateFile(const fs::path& path) {
-  std::ifstream f(path, std::ios::binary);
-  std::vector<uint8_t> st((std::istreambuf_iterator<char>(f)), {});
-  return lr::LoadState(st);
+  std::vector<uint8_t> st;
+  return t81_persist::LoadStateBytes(path, st) && lr::LoadState(st);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string romset, wav, userdata, winshot_file;
+  std::string romset, core_arg, wav, userdata, winshot_file;
   bool headless = false, from_launcher = false;
   int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
   std::vector<Shot> shots, savestates, loadstates, frameshots;
@@ -290,6 +213,7 @@ int main(int argc, char** argv) {
     else if (a == "--from-launcher") from_launcher = true;
     else if (a == "--menu" || a == "--menu=all") menu_test = a == "--menu" ? 1 : 2;
     else if (a.rfind("--frames=", 0) == 0) frames = std::atoi(val("--frames=").c_str());
+    else if (a.rfind("--core=", 0) == 0) core_arg = val("--core=");
     else if (a.rfind("--wav=", 0) == 0) wav = val("--wav=");
     else if (a.rfind("--userdata=", 0) == 0) userdata = val("--userdata=");
     else if (a.rfind("--winsize=", 0) == 0) std::sscanf(val("--winsize=").c_str(), "%dx%d", &win_w, &win_h);
@@ -328,6 +252,7 @@ int main(int argc, char** argv) {
     else romset = a;
   }
   if (!romset.empty()) romset = fs::absolute(romset).string();
+  if (!core_arg.empty()) core_arg = fs::absolute(core_arg).string();
   if (!wav.empty()) wav = fs::absolute(wav).string();
   if (!winshot_file.empty()) winshot_file = fs::absolute(winshot_file).string();
   for (auto* v : {&shots, &savestates, &loadstates, &frameshots})
@@ -337,9 +262,12 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  const fs::path base(SDL_GetBasePath());
-  const fs::path udir = userdata.empty() ? base / "userdata" : fs::absolute(userdata);
-  fs::create_directories(udir);
+  const char* bp = SDL_GetBasePath();
+  const fs::path base = bp ? t81_persist::CleanDir(fs::path(bp)) : fs::current_path();
+  const bool userdata_given = !userdata.empty();
+  const fs::path udir = userdata_given ? fs::absolute(userdata) : base / "userdata";
+  std::error_code dir_ec;
+  fs::create_directories(udir, dir_ec);
   if (from_launcher) runlog::Start(udir, "t81");   // no console: userdata\logs\t81.log
   settings::SetDefaultText(kDefaults);
   settings::Load((udir / "t81_settings.txt").string());
@@ -349,14 +277,17 @@ int main(int argc, char** argv) {
   menu::SetSlotInfo([&] { return SlotInfo(udir); });
   // a clone's own file named on the command line (temptube.zip): that set, no version setting; tempest.zip: as found
   const bool romset_given = !romset.empty() && fs::path(romset).stem().string() != "tempest";
-  romset = FindRomset(romset);
+  const char* rom_env = std::getenv("T81_ROMSET");
+  romset = t81_persist::FindRomset(romset, base, fs::current_path(), rom_env ? rom_env : "");
   if (romset.empty()) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest", "Put the MAME romset tempest.zip in the game folder next to the program.",
-                             nullptr);
+    const char* msg = "Put the MAME romset tempest.zip in the game folder next to the program.";
+    std::fprintf(stderr, "%s\n", msg);
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest", msg, nullptr);
     return 1;
   }
   // Core options: the mame_* keys of the settings (defaults included), then --opt.
-  for (const char* k : {"mame_rotation_mode", "mame_alternate_renderer", "mame_altres", "mame_mouse_enable"})
+  for (const char* k : {"mame_rotation_mode", "mame_alternate_renderer", "mame_altres", "mame_mouse_enable",
+                        "mame_softlists_enable"})
     lr::SetOption(k, settings::Str(k, ""));
   {
     std::ifstream f(udir / "t81_settings.txt");
@@ -379,17 +310,17 @@ int main(int argc, char** argv) {
   for (auto& [k, v] : opts) lr::SetOption(k, v);
 
   std::string err;
-  const fs::path system_dir = base / "system";
-  fs::create_directories(system_dir);
-  const std::string core_dll = (base / "tempest_libretro.dll").string();
+  const fs::path system_dir = t81_persist::ResolveSystemDir(base, udir, userdata_given);
+  const char* core_env = std::getenv("T81_CORE");
+  const std::string core_dll = t81_persist::ResolveCorePath(core_arg, base, core_env ? core_env : "");
   std::string version_note;   // a toast for the window: a version whose ROMs are missing
   g_set = romset_given ? fs::path(romset).stem().string() : VersionSetting();
-  if (!romset_given && g_set != "tempest" && !VersionPresent(romset, g_set)) {   // its ROMs aren't there
+  if (!romset_given && g_set != "tempest" && !t81_persist::VersionPresent(romset, g_set)) {   // its ROMs aren't there
     version_note = "That version's ROMs are missing - playing the main set";
     g_set = "tempest";
   }
-  const bool loaded = lr::Load(core_dll, romset_given ? romset : VersionPath(romset, g_set), system_dir.string(),
-                               udir.string(), &err);
+  const bool loaded = lr::Load(core_dll, romset_given ? romset : t81_persist::VersionPath(romset, g_set),
+                               system_dir.string(), udir.string(), &err);
   if (!loaded) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest", err.c_str(), nullptr);
@@ -409,6 +340,7 @@ int main(int argc, char** argv) {
       if (f >= p.frame && f < p.frame + p.len) b |= uint16_t(1u << p.btn);
     return b;
   };
+  t81_persist::Spinner spinner;
   std::vector<int16_t> wav_samples;
   if (headless) {
     if (frames < 0) frames = 1200;
@@ -421,7 +353,7 @@ int main(int argc, char** argv) {
       for (auto& s : spins)
         if (f >= s.frame && f < s.frame + s.len) sx = s.x;
       if (autoplay >= 0 && f >= autoplay) sx = (f / 90) % 2 ? 0.7f : -0.7f;   // sweep the rim both ways
-      lr::SetMouse(SpinDelta(sx, false, false), 0);
+      lr::SetMouse(spinner.Step(sx, false, false, settings::Num("spinner_speed", 1.0), 0.f, 0.0), 0);
       for (auto& s : loadstates)
         if (s.frame == f && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
       lr::RunFrame();
@@ -474,20 +406,24 @@ int main(int argc, char** argv) {
   int frame = 0, presents = 0;
   bool prev_back = false;
   bool menu_was_open = false;
+  const bool automated_shots = (winshot_at >= 0 || !frameshots.empty() || menu_test != 0);
+  bool win_focused = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
+  bool rel_mouse_on = false;
+  float pending_mouse_dx = 0.f;
   if (!version_note.empty()) menu::Toast(version_note, SDL_GetTicksNS());
   // A new version chosen in the menu: reload when the menu closes (stepping through the list costs nothing).
   auto switch_version = [&](uint64_t now) {
     if (romset_given) return;
     const std::string want = VersionSetting();
     if (want == g_set) return;
-    if (!VersionPresent(romset, want)) {
+    if (!t81_persist::VersionPresent(romset, want)) {
       settings::Save("version", g_set);
       menu::Toast("That version's ROMs are missing", now);
       return;
     }
     lr::Unload();
     std::string e;
-    if (lr::Load(core_dll, VersionPath(romset, want), system_dir.string(), udir.string(), &e)) {
+    if (lr::Load(core_dll, t81_persist::VersionPath(romset, want), system_dir.string(), udir.string(), &e)) {
       g_set = want;
       menu::Toast(t81_menu::VersionName(want), now);
     } else {
@@ -506,10 +442,17 @@ int main(int argc, char** argv) {
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_EVENT_QUIT) running = false;
       else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !menu::IsOpen()) menu::Open();
-      else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11)
+      else if (e.type == SDL_EVENT_KEY_DOWN &&
+               (e.key.scancode == SDL_SCANCODE_F11
+#ifdef __APPLE__
+                || (e.key.scancode == SDL_SCANCODE_F &&
+                    (e.key.mod & SDL_KMOD_GUI) && (e.key.mod & SDL_KMOD_CTRL) &&
+                    !(e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
+#endif
+               ))
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
-      else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) SDL_HideCursor();
-      else if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) SDL_ShowCursor();
+      else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) { win_focused = true; SDL_HideCursor(); }
+      else if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) { win_focused = false; SDL_ShowCursor(); }
       else pads::HandleEvent(e);   // controllers: every one open, see pads.h
     }
     pad = pads::Current();
@@ -557,6 +500,20 @@ int main(int argc, char** argv) {
       }
     }
     menu_was_open = menu::IsOpen();
+    const double mouse_speed = std::clamp(settings::Num("mouse_speed", 1.0), 0.0, 4.0);
+    const bool want_rel_mouse = !automated_shots && win_focused && !menu::IsOpen() && mouse_speed > 0.0;
+    if (want_rel_mouse != rel_mouse_on) {
+      SDL_SetWindowRelativeMouseMode(win, want_rel_mouse);
+      rel_mouse_on = want_rel_mouse;
+      float drop_x = 0.f, drop_y = 0.f;
+      SDL_GetRelativeMouseState(&drop_x, &drop_y);
+      pending_mouse_dx = 0.f;
+      spinner.Reset();
+    }
+    float mx = 0.f, my = 0.f;
+    const SDL_MouseButtonFlags mouse_btns = SDL_GetRelativeMouseState(&mx, &my);
+    if (want_rel_mouse) pending_mouse_dx += mx;
+    else pending_mouse_dx = 0.f;
     int todo = 0;
     if (!menu::IsOpen()) {
       while (now >= next && todo < 4) { next += uint64_t(frame_ns); ++todo; }
@@ -564,12 +521,20 @@ int main(int argc, char** argv) {
     }
     for (int k = 0; k < todo; ++k) {
       const bool* keys = SDL_GetKeyboardState(nullptr);
-      lr::SetButtons(ReadPad(pad, keys) | scripted(frame));
+      uint16_t btns = ReadPad(pad, keys) | scripted(frame);
+      if (want_rel_mouse) {
+        if (mouse_btns & SDL_BUTTON_LMASK) btns |= uint16_t(1u << lr::B);
+        if (mouse_btns & SDL_BUTTON_RMASK) btns |= uint16_t(1u << lr::A);
+      }
+      lr::SetButtons(btns);
       float sx = pad ? SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f : 0.f;
       if (autoplay >= 0 && frame >= autoplay) sx = (frame / 90) % 2 ? 0.7f : -0.7f;
       const bool left = keys[SDL_SCANCODE_LEFT] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT));
       const bool right = keys[SDL_SCANCODE_RIGHT] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT));
-      lr::SetMouse(SpinDelta(std::clamp(sx, -1.f, 1.f), left, right), 0);
+      const float mdx = (k == 0) ? pending_mouse_dx : 0.f;
+      if (k == 0) pending_mouse_dx = 0.f;
+      lr::SetMouse(spinner.Step(std::clamp(sx, -1.f, 1.f), left, right, settings::Num("spinner_speed", 1.0), mdx,
+                                want_rel_mouse ? mouse_speed : 0.0), 0);
       for (auto& s : loadstates)
         if (s.frame == frame && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
       lr::RunFrame();
@@ -605,6 +570,10 @@ int main(int argc, char** argv) {
     }
     int ww = 0, wh = 0;
     SDL_GetRenderOutputSize(ren, &ww, &wh);
+    if (ww <= 0 || wh <= 0) {
+      SDL_Delay(16);
+      continue;
+    }
     // CRT (setting crt): the picture is drawn into a window-sized texture, then through the CRT shader. The scanlines
     // and mask follow 480 lines (a vector monitor has none of its own; MAME's raster of it is 480 lines high).
     crt::LoadSettings();
@@ -664,6 +633,7 @@ int main(int argc, char** argv) {
   if (audio) SDL_DestroyAudioStream(audio);
   if (tex) SDL_DestroyTexture(tex);
   lr::Unload();
+  t81_vectors::Shutdown();
   if (crt_scene) SDL_DestroyTexture(crt_scene);
   crt::Shutdown();
   SDL_DestroyRenderer(ren);

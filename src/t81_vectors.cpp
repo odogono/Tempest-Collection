@@ -263,4 +263,32 @@ void Shutdown() {
   g_tex_owner = nullptr;
 }
 
+StateSnapshot State() {
+  StateSnapshot s;
+  s.play = g_play;
+  s.web_x0 = g_web.x0;
+  s.web_y0 = g_web.y0;
+  s.web_x1 = g_web.x1;
+  s.web_y1 = g_web.y1;
+  s.line_count = int(g_lines.size());
+  for (uint8_t h : g_hud) {
+    if (h == 1) ++s.hud_left_count;
+    else if (h == 2) ++s.hud_right_count;
+  }
+  return s;
+}
+
+void ResetState() {
+  g_lines.clear();
+  g_hud.clear();
+  g_play_run = g_other_run = 0;
+  g_play = false;
+  g_seen.clear();
+  g_seen_next.clear();
+  g_web = kWeb;
+  g_view = kUsed;
+  g_hud_w = 0.f;
+  g_view_set = false;
+}
+
 }  // namespace t81_vectors

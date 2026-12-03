@@ -1,0 +1,43 @@
+From ade3c521366806974c6c6f07d7dedc79f148e44f Mon Sep 17 00:00:00 2001
+From: build <build@localhost>
+Date: Thu, 3 Dec 2026 11:51:48 +0000
+Subject: [PATCH] libretro OSD: export llama_mame_lines portably on macOS/POSIX
+
+---
+ src/osd/libretro/libretro-internal/link.T | 2 +-
+ src/osd/libretro/window.cpp               | 8 +++++++-
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/osd/libretro/libretro-internal/link.T b/src/osd/libretro/libretro-internal/link.T
+index b0c262db..99add614 100644
+--- a/src/osd/libretro/libretro-internal/link.T
++++ b/src/osd/libretro/libretro-internal/link.T
+@@ -1,5 +1,5 @@
+ {
+-   global: retro_*;
++   global: retro_*; llama_mame_lines;
+    local: *;
+ };
+ 
+diff --git a/src/osd/libretro/window.cpp b/src/osd/libretro/window.cpp
+index d7739854..653711ae 100644
+--- a/src/osd/libretro/window.cpp
++++ b/src/osd/libretro/window.cpp
+@@ -61,7 +61,13 @@ static int svg_height;
+ 
+ namespace { std::vector<float> g_llama_lines; float g_llama_target[2]; }
+ 
+-extern "C" __declspec(dllexport) const float *llama_mame_lines(int *count, float *target_w, float *target_h)
++#ifdef _WIN32
++#define LLAMA_MAME_EXPORT __declspec(dllexport)
++#else
++#define LLAMA_MAME_EXPORT __attribute__((visibility("default")))
++#endif
++
++extern "C" LLAMA_MAME_EXPORT const float *llama_mame_lines(int *count, float *target_w, float *target_h)
+ {
+ 	if (count) *count = int(g_llama_lines.size() / 9);
+ 	if (target_w) *target_w = g_llama_target[0];
+-- 
+2.54.0 (Apple Git-157)
+

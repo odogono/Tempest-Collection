@@ -28,4 +28,15 @@ void NewFrame(const Frame& f);
 void Draw(SDL_Renderer* ren, int ww, int wh, float dt_s);
 void Shutdown();
 
+// Inspection / reset helpers for unit tests (Vector Renderer classification and play/web state).
+struct StateSnapshot {
+  bool play = false;
+  float web_x0 = 0.f, web_y0 = 0.f, web_x1 = 0.f, web_y1 = 0.f;
+  int line_count = 0;
+  int hud_left_count = 0;
+  int hud_right_count = 0;
+};
+StateSnapshot State();
+void ResetState();
+
 }  // namespace t81_vectors

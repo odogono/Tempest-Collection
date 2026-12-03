@@ -31,13 +31,44 @@ def fwd(p):
 
 def lit(path, min_lit=0.01):
     """Fraction of pixels brighter than near-black, or None when the picture is missing."""
+    if not os.path.exists(path):
+        return None
     try:
         from PIL import Image
         im = Image.open(path).convert('L')
+        hist = im.histogram()
+        return sum(hist[24:]) / max(1, sum(hist))
+    except ImportError:
+        pass
     except Exception:
         return None
-    hist = im.histogram()
-    return sum(hist[24:]) / max(1, sum(hist))
+    # Pure-Python fallback for uncompressed 24/32-bit BMPs when Pillow is not installed.
+    try:
+        import struct
+        with open(path, 'rb') as f:
+            hdr = f.read(54)
+            if len(hdr) < 54 or hdr[:2] != b'BM':
+                return None
+            off, _, w, h, _, bpp, comp = struct.unpack_from('<IIiiHHI', hdr, 10)
+            if comp != 0 or bpp not in (24, 32) or w <= 0 or h == 0:
+                return None
+            h = abs(h)
+            stride = ((w * (bpp // 8) + 3) // 4) * 4
+            f.seek(off)
+            raw = f.read(stride * h)
+        if len(raw) < stride * h:
+            return None
+        step = bpp // 8
+        lit_px = 0
+        for y in range(h):
+            row = raw[y * stride:y * stride + w * step]
+            for i in range(0, w * step, step):
+                # BT.601 luma from BGR(A): (29*B + 150*G + 77*R) >> 8
+                if (row[i] * 29 + row[i + 1] * 150 + row[i + 2] * 77) >= 24 * 256:
+                    lit_px += 1
+        return lit_px / max(1, w * h)
+    except Exception:
+        return None
 
 
 def run(name, args, pictures, expect=(), timeout=900, min_lit=0.03):

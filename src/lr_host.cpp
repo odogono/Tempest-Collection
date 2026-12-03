@@ -2,8 +2,9 @@
 #include "lr_host.h"
 
 #include <SDL3/SDL.h>
+#ifdef _WIN32
 #include <SDL3/SDL_opengl.h>
-#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -14,33 +15,38 @@
 #include <map>
 #include <set>
 
-#include "../third_party/vita3k-libretro/vita3k/libretro/libretro.h"
+// Use the vendored libretro header in virtualjaguar rather than vita3k-libretro (which is an optional clone).
+#include "../third_party/virtualjaguar/libretro-common/include/libretro.h"
 
 namespace lr {
 namespace {
 
 struct Core {
-  HMODULE dll = nullptr;
-  void (*set_environment)(retro_environment_t);
-  void (*set_video_refresh)(retro_video_refresh_t);
-  void (*set_audio_sample)(retro_audio_sample_t);
-  void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
-  void (*set_input_poll)(retro_input_poll_t);
-  void (*set_input_state)(retro_input_state_t);
-  void (*init)();
-  void (*deinit)();
-  void (*get_system_av_info)(retro_system_av_info*);
-  bool (*load_game)(const retro_game_info*);
-  void (*unload_game)();
-  void (*run)();
-  size_t (*serialize_size)();
-  bool (*serialize)(void*, size_t);
-  bool (*unserialize)(const void*, size_t);
+  SDL_SharedObject* dll = nullptr;
+  std::string loaded_path;
+  bool game_loaded = false;
+  void (*set_environment)(retro_environment_t) = nullptr;
+  void (*set_video_refresh)(retro_video_refresh_t) = nullptr;
+  void (*set_audio_sample)(retro_audio_sample_t) = nullptr;
+  void (*set_audio_sample_batch)(retro_audio_sample_batch_t) = nullptr;
+  void (*set_input_poll)(retro_input_poll_t) = nullptr;
+  void (*set_input_state)(retro_input_state_t) = nullptr;
+  void (*init)() = nullptr;
+  void (*deinit)() = nullptr;
+  void (*get_system_av_info)(retro_system_av_info*) = nullptr;
+  bool (*load_game)(const retro_game_info*) = nullptr;
+  void (*unload_game)() = nullptr;
+  void (*run)() = nullptr;
+  size_t (*serialize_size)() = nullptr;
+  bool (*serialize)(void*, size_t) = nullptr;
+  bool (*unserialize)(const void*, size_t) = nullptr;
 } g_core;
 
 retro_system_av_info g_av{};
+#ifdef _WIN32
 retro_hw_render_callback g_hw{};
 bool g_hw_requested = false;
+#endif
 std::string g_system_dir, g_save_dir;
 std::map<std::string, std::string> g_options;
 std::map<std::string, std::string> g_option_defaults;   // what the core declared (SET_CORE_OPTIONS*, SET_VARIABLES)
@@ -62,6 +68,9 @@ unsigned g_message_serial = 0;
 uint64_t g_new_frames = 0;   // pictures the core handed over (not dupes)
 unsigned g_rotation = 0;     // SET_ROTATION
 
+// OpenGL 4.4 core profile HW rendering is Windows-only (for Vita3K / txk). macOS caps OpenGL at 4.1 and MAME (t81)
+// is a pure software core; Vulkan/MoltenVK HW render for TxK will be evaluated separately in Issue #7.
+#ifdef _WIN32
 // GL: a hidden window's 4.4 core context, an FBO with an RGBA8 colour texture as big as the core's largest picture.
 SDL_Window* g_glwin = nullptr;
 SDL_GLContext g_gl = nullptr;
@@ -149,6 +158,7 @@ uintptr_t GetFramebuffer() { return g_fbo; }
 retro_proc_address_t GetProcAddress_(const char* sym) {
   return reinterpret_cast<retro_proc_address_t>(SDL_GL_GetProcAddress(sym));
 }
+#endif  // _WIN32
 
 void LogCb(enum retro_log_level level, const char* fmt, ...) {
   static const bool debug = std::getenv("LR_LOG_DEBUG") != nullptr;   // LR_LOG_DEBUG=1: the core's debug lines too
@@ -180,9 +190,14 @@ bool EnvCb(unsigned cmd, void* data) {
       *static_cast<const char**>(data) = g_save_dir.c_str();
       return true;
     case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+#ifdef _WIN32
       *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_OPENGL_CORE;
       return true;
+#else
+      return false;
+#endif
     case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+#ifdef _WIN32
       auto* hw = static_cast<retro_hw_render_callback*>(data);
       if (hw->context_type != RETRO_HW_CONTEXT_OPENGL_CORE) return false;
       if (!g_gl) {
@@ -197,6 +212,9 @@ bool EnvCb(unsigned cmd, void* data) {
       g_hw = *hw;
       g_hw_requested = true;
       return true;
+#else
+      return false;
+#endif
     }
     case RETRO_ENVIRONMENT_GET_VARIABLE: {
       auto* v = static_cast<retro_variable*>(data);
@@ -267,7 +285,9 @@ bool EnvCb(unsigned cmd, void* data) {
     }
     case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
       g_av = *static_cast<const retro_system_av_info*>(data);
+#ifdef _WIN32
       if (g_gl) SizeFramebuffer(int(g_av.geometry.max_width), int(g_av.geometry.max_height));
+#endif
       return true;
     case RETRO_ENVIRONMENT_SET_ROTATION:
       g_rotation = *static_cast<const unsigned*>(data) & 3;
@@ -296,11 +316,12 @@ bool EnvCb(unsigned cmd, void* data) {
 
 void VideoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
   if (!data || !w || !h) return;  // dupe: keep the last picture
-  ++g_new_frames;
-  g_frame.width = w;
-  g_frame.height = h;
-  g_frame.pixels.resize(size_t(w) * h);
   if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+#ifdef _WIN32
+    ++g_new_frames;
+    g_frame.width = w;
+    g_frame.height = h;
+    g_frame.pixels.resize(size_t(w) * h);
     // BGRA bytes = XRGB8888 words; bottom-left origin, so flip the rows.
     static std::vector<uint32_t> tmp;
     tmp.resize(size_t(w) * h);
@@ -311,10 +332,15 @@ void VideoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     const bool flip = g_hw.bottom_left_origin;
     for (unsigned y = 0; y < h; ++y)
       std::memcpy(&g_frame.pixels[size_t(y) * w], &tmp[size_t(flip ? h - 1 - y : y) * w], size_t(w) * 4);
-  } else {
-    for (unsigned y = 0; y < h; ++y)
-      std::memcpy(&g_frame.pixels[size_t(y) * w], static_cast<const uint8_t*>(data) + y * pitch, size_t(w) * 4);
+#endif
+    return;
   }
+  ++g_new_frames;
+  g_frame.width = w;
+  g_frame.height = h;
+  g_frame.pixels.resize(size_t(w) * h);
+  for (unsigned y = 0; y < h; ++y)
+    std::memcpy(&g_frame.pixels[size_t(y) * w], static_cast<const uint8_t*>(data) + y * pitch, size_t(w) * 4);
 }
 
 void AudioCb(int16_t l, int16_t r) {
@@ -350,7 +376,7 @@ int16_t InputStateCb(unsigned port, unsigned device, unsigned index, unsigned id
 }
 
 template <typename T> bool Sym(T& f, const char* name) {
-  f = reinterpret_cast<T>(::GetProcAddress(g_core.dll, name));
+  f = reinterpret_cast<T>(SDL_LoadFunction(g_core.dll, name));
   return f != nullptr;
 }
 
@@ -364,18 +390,28 @@ void SetOption(const std::string& key, const std::string& value) {
 }
 
 void* CoreProc(const char* name) {
-  return g_core.dll ? reinterpret_cast<void*>(::GetProcAddress(g_core.dll, name)) : nullptr;
+  return g_core.dll ? reinterpret_cast<void*>(SDL_LoadFunction(g_core.dll, name)) : nullptr;
 }
 
 void Reset() {
+  if (!g_core.dll || !g_core.game_loaded) return;
   using Fn = void (*)();
-  if (auto f = reinterpret_cast<Fn>(::GetProcAddress(g_core.dll, "retro_reset"))) f();
+  if (auto f = reinterpret_cast<Fn>(SDL_LoadFunction(g_core.dll, "retro_reset"))) f();
 }
 
 bool Load(const std::string& core_dll, const std::string& game, const std::string& system_dir,
           const std::string& save_dir, std::string* err) {
-  g_core.dll = LoadLibraryA(core_dll.c_str());
-  if (!g_core.dll) { *err = "can't load " + core_dll + " (error " + std::to_string(GetLastError()) + ")"; return false; }
+  // Reuse the already-loaded shared object handle on version-switch reloads (we intentionally never SDL_UnloadObject
+  // before exit because core background threads / statics may outlive retro_deinit).
+  if (!g_core.dll || g_core.loaded_path != core_dll) {
+    SDL_SharedObject* obj = SDL_LoadObject(core_dll.c_str());
+    if (!obj) {
+      if (err) *err = "can't load " + core_dll + ": " + SDL_GetError();
+      return false;
+    }
+    g_core.dll = obj;
+    g_core.loaded_path = core_dll;
+  }
   bool ok = Sym(g_core.set_environment, "retro_set_environment") &&
             Sym(g_core.set_video_refresh, "retro_set_video_refresh") &&
             Sym(g_core.set_audio_sample, "retro_set_audio_sample") &&
@@ -384,12 +420,25 @@ bool Load(const std::string& core_dll, const std::string& game, const std::strin
             Sym(g_core.init, "retro_init") && Sym(g_core.deinit, "retro_deinit") &&
             Sym(g_core.get_system_av_info, "retro_get_system_av_info") && Sym(g_core.load_game, "retro_load_game") &&
             Sym(g_core.unload_game, "retro_unload_game") && Sym(g_core.run, "retro_run");
-  if (!ok) { *err = core_dll + ": missing libretro entry points"; return false; }
+  if (!ok) {
+    if (err) *err = core_dll + ": missing libretro entry points";
+    return false;
+  }
   Sym(g_core.serialize_size, "retro_serialize_size");
   Sym(g_core.serialize, "retro_serialize");
   Sym(g_core.unserialize, "retro_unserialize");
   g_system_dir = system_dir;
   g_save_dir = save_dir;
+  g_option_defaults.clear();
+  g_options_changed = false;
+  g_frame = {};
+  g_audio.clear();
+  g_new_frames = 0;
+  g_rotation = 0;
+#ifdef _WIN32
+  g_hw = {};
+  g_hw_requested = false;
+#endif
 
   g_core.set_environment(EnvCb);
   g_core.set_video_refresh(VideoCb);
@@ -400,27 +449,41 @@ bool Load(const std::string& core_dll, const std::string& game, const std::strin
   g_core.init();
   retro_game_info gi{};
   gi.path = game.c_str();
-  if (!g_core.load_game(&gi)) { *err = "core refused " + game; return false; }
+  if (!g_core.load_game(&gi)) {
+    g_core.deinit();
+    if (err) *err = "core refused " + game;
+    return false;
+  }
+  g_core.game_loaded = true;
   g_core.get_system_av_info(&g_av);
+#ifdef _WIN32
   if (g_hw_requested) {
     if (!SizeFramebuffer(int(g_av.geometry.max_width), int(g_av.geometry.max_height))) {
-      *err = "GL: framebuffer incomplete";
+      if (err) *err = "GL: framebuffer incomplete";
       return false;
     }
     SDL_GL_MakeCurrent(g_glwin, g_gl);
     if (g_hw.context_reset) g_hw.context_reset();
   }
+#endif
   return true;
 }
 
 void Unload() {
-  if (!g_core.dll) return;
+  if (!g_core.dll || !g_core.game_loaded) return;
+  g_core.game_loaded = false;
+#ifdef _WIN32
   if (g_gl) SDL_GL_MakeCurrent(g_glwin, g_gl);
+#endif
   g_core.unload_game();
+#ifdef _WIN32
   if (g_hw_requested && g_hw.context_destroy) g_hw.context_destroy();
+#endif
   g_core.deinit();
+#ifdef _WIN32
   DestroyContext();
-  // The core's threads / statics may outlive deinit: leave the DLL loaded until exit.
+#endif
+  // The core's threads / statics may outlive deinit: leave the shared library loaded until exit.
 }
 
 void SetButtons(uint16_t buttons) { g_buttons = buttons; }
@@ -439,7 +502,9 @@ void SetSticks(int lx, int ly, int rx, int ry) {
 }
 
 void RunFrame() {
+#ifdef _WIN32
   if (g_gl) SDL_GL_MakeCurrent(g_glwin, g_gl);
+#endif
   g_core.run();
 }
 
