@@ -16,11 +16,21 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <map>
+#include <mutex>
 #include <set>
+#include <type_traits>
+#include <vector>
 
 // Use the vendored libretro header in virtualjaguar rather than vita3k-libretro (which is an optional clone).
 #include "../third_party/virtualjaguar/libretro-common/include/libretro.h"
+
+#if defined(__APPLE__) && defined(LR_HOST_VULKAN)
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+#include "../third_party/libretro/libretro_vulkan.h"
+#endif
 
 namespace lr {
 namespace {
@@ -47,7 +57,7 @@ struct Core {
 } g_core;
 
 retro_system_av_info g_av{};
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && defined(LR_HOST_VULKAN))
 retro_hw_render_callback g_hw{};
 bool g_hw_requested = false;
 #endif
@@ -164,6 +174,514 @@ retro_proc_address_t GetProcAddress_(const char* sym) {
 }
 #endif  // _WIN32
 
+#if defined(__APPLE__) && defined(LR_HOST_VULKAN)
+// Direct libMoltenVK.dylib offscreen Vulkan 1.1 host + staging-buffer readback into lr::Frame (ADR 0002).
+struct VkHost {
+  SDL_SharedObject* lib = nullptr;
+  PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr;
+  PFN_vkGetDeviceProcAddr get_device_proc_addr = nullptr;
+  VkInstance instance = VK_NULL_HANDLE;
+  VkPhysicalDevice gpu = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueue queue = VK_NULL_HANDLE;
+  uint32_t queue_family = 0;
+
+  // Instance entry points
+  PFN_vkEnumerateInstanceExtensionProperties EnumerateInstanceExtensionProperties = nullptr;
+  PFN_vkCreateInstance CreateInstance = nullptr;
+  PFN_vkDestroyInstance DestroyInstance = nullptr;
+  PFN_vkEnumeratePhysicalDevices EnumeratePhysicalDevices = nullptr;
+  PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties = nullptr;
+  PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties = nullptr;
+  PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties = nullptr;
+
+  // Device entry points
+  PFN_vkDestroyDevice DestroyDevice = nullptr;
+  PFN_vkDeviceWaitIdle DeviceWaitIdle = nullptr;
+  PFN_vkCreateCommandPool CreateCommandPool = nullptr;
+  PFN_vkDestroyCommandPool DestroyCommandPool = nullptr;
+  PFN_vkAllocateCommandBuffers AllocateCommandBuffers = nullptr;
+  PFN_vkResetCommandBuffer ResetCommandBuffer = nullptr;
+  PFN_vkBeginCommandBuffer BeginCommandBuffer = nullptr;
+  PFN_vkEndCommandBuffer EndCommandBuffer = nullptr;
+  PFN_vkCmdPipelineBarrier CmdPipelineBarrier = nullptr;
+  PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer = nullptr;
+  PFN_vkCreateBuffer CreateBuffer = nullptr;
+  PFN_vkDestroyBuffer DestroyBuffer = nullptr;
+  PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements = nullptr;
+  PFN_vkAllocateMemory AllocateMemory = nullptr;
+  PFN_vkFreeMemory FreeMemory = nullptr;
+  PFN_vkBindBufferMemory BindBufferMemory = nullptr;
+  PFN_vkMapMemory MapMemory = nullptr;
+  PFN_vkUnmapMemory UnmapMemory = nullptr;
+  PFN_vkCreateFence CreateFence = nullptr;
+  PFN_vkDestroyFence DestroyFence = nullptr;
+  PFN_vkWaitForFences WaitForFences = nullptr;
+  PFN_vkResetFences ResetFences = nullptr;
+  PFN_vkQueueSubmit QueueSubmit = nullptr;
+
+  // Offscreen readback resources
+  VkCommandPool cmd_pool = VK_NULL_HANDLE;
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkFence fence = VK_NULL_HANDLE;
+  VkBuffer staging_buf = VK_NULL_HANDLE;
+  VkDeviceMemory staging_mem = VK_NULL_HANDLE;
+  void* staging_mapped = nullptr;
+  size_t staging_cap = 0;
+
+  std::mutex queue_mutex;
+  const retro_vulkan_image* current_image = nullptr;
+  std::vector<VkSemaphore> wait_semaphores;
+  VkSemaphore signal_semaphore = VK_NULL_HANDLE;
+  uint32_t sync_index = 0;
+  bool core_created_device = false;
+
+  retro_hw_render_context_negotiation_interface_vulkan negotiation{};
+  bool has_negotiation = false;
+  retro_hw_render_interface_vulkan iface{};
+} g_vk;
+
+void VkSetImage(void*, const retro_vulkan_image* image, uint32_t num_semaphores, const VkSemaphore* semaphores,
+                uint32_t) {
+  g_vk.current_image = image;
+  g_vk.wait_semaphores.clear();
+  if (semaphores && num_semaphores > 0) {
+    g_vk.wait_semaphores.reserve(num_semaphores);
+    for (uint32_t i = 0; i < num_semaphores; ++i)
+      if (semaphores[i] != VK_NULL_HANDLE) g_vk.wait_semaphores.push_back(semaphores[i]);
+  }
+}
+uint32_t VkGetSyncIndex(void*) { return g_vk.sync_index; }
+uint32_t VkGetSyncIndexMask(void*) { return 0x3u; }
+void VkSetCommandBuffers(void*, uint32_t, const VkCommandBuffer*) {}
+void VkWaitSyncIndex(void*) {}
+void VkLockQueue(void*) { g_vk.queue_mutex.lock(); }
+void VkUnlockQueue(void*) { g_vk.queue_mutex.unlock(); }
+void VkSetSignalSemaphore(void*, VkSemaphore semaphore) { g_vk.signal_semaphore = semaphore; }
+
+void VkReleaseStaging() {
+  if (!g_vk.device) return;
+  if (g_vk.staging_mapped && g_vk.UnmapMemory) {
+    g_vk.UnmapMemory(g_vk.device, g_vk.staging_mem);
+    g_vk.staging_mapped = nullptr;
+  }
+  if (g_vk.staging_buf && g_vk.DestroyBuffer) {
+    g_vk.DestroyBuffer(g_vk.device, g_vk.staging_buf, nullptr);
+    g_vk.staging_buf = VK_NULL_HANDLE;
+  }
+  if (g_vk.staging_mem && g_vk.FreeMemory) {
+    g_vk.FreeMemory(g_vk.device, g_vk.staging_mem, nullptr);
+    g_vk.staging_mem = VK_NULL_HANDLE;
+  }
+  g_vk.staging_cap = 0;
+}
+
+uint32_t VkFindMemoryType(uint32_t type_bits, VkMemoryPropertyFlags flags) {
+  VkPhysicalDeviceMemoryProperties mp{};
+  g_vk.GetPhysicalDeviceMemoryProperties(g_vk.gpu, &mp);
+  for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
+    if ((type_bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & flags) == flags) return i;
+  return UINT32_MAX;
+}
+
+bool VkEnsureStaging(size_t bytes) {
+  if (bytes <= g_vk.staging_cap && g_vk.staging_buf && g_vk.staging_mapped) return true;
+  VkReleaseStaging();
+
+  VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bci.size = bytes;
+  bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  if (g_vk.CreateBuffer(g_vk.device, &bci, nullptr, &g_vk.staging_buf) != VK_SUCCESS) {
+    VkReleaseStaging();
+    return false;
+  }
+
+  VkMemoryRequirements req{};
+  g_vk.GetBufferMemoryRequirements(g_vk.device, g_vk.staging_buf, &req);
+  const uint32_t mem_idx =
+      VkFindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  if (mem_idx == UINT32_MAX) {
+    VkReleaseStaging();
+    return false;
+  }
+
+  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  mai.allocationSize = req.size;
+  mai.memoryTypeIndex = mem_idx;
+  if (g_vk.AllocateMemory(g_vk.device, &mai, nullptr, &g_vk.staging_mem) != VK_SUCCESS ||
+      g_vk.BindBufferMemory(g_vk.device, g_vk.staging_buf, g_vk.staging_mem, 0) != VK_SUCCESS ||
+      g_vk.MapMemory(g_vk.device, g_vk.staging_mem, 0, bytes, 0, &g_vk.staging_mapped) != VK_SUCCESS) {
+    VkReleaseStaging();
+    return false;
+  }
+  g_vk.staging_cap = bytes;
+  return true;
+}
+
+void DestroyVulkanContext() {
+  if (g_vk.device) {
+    if (g_vk.DeviceWaitIdle) {
+      std::lock_guard<std::mutex> lock(g_vk.queue_mutex);
+      g_vk.DeviceWaitIdle(g_vk.device);
+    }
+    VkReleaseStaging();
+    if (g_vk.fence && g_vk.DestroyFence) g_vk.DestroyFence(g_vk.device, g_vk.fence, nullptr);
+    if (g_vk.cmd_pool && g_vk.DestroyCommandPool) g_vk.DestroyCommandPool(g_vk.device, g_vk.cmd_pool, nullptr);
+    if (g_vk.core_created_device && g_vk.has_negotiation && g_vk.negotiation.destroy_device)
+      g_vk.negotiation.destroy_device();
+    if (g_vk.DestroyDevice) g_vk.DestroyDevice(g_vk.device, nullptr);
+  }
+  if (g_vk.instance && g_vk.DestroyInstance) g_vk.DestroyInstance(g_vk.instance, nullptr);
+
+  // Keep g_vk.lib loaded until process exit (same reason as the core dylib).
+  SDL_SharedObject* lib = g_vk.lib;
+  PFN_vkGetInstanceProcAddr gipa = g_vk.get_instance_proc_addr;
+  g_vk.current_image = nullptr;
+  g_vk.wait_semaphores.clear();
+  g_vk.signal_semaphore = VK_NULL_HANDLE;
+  g_vk.instance = VK_NULL_HANDLE;
+  g_vk.gpu = VK_NULL_HANDLE;
+  g_vk.device = VK_NULL_HANDLE;
+  g_vk.queue = VK_NULL_HANDLE;
+  g_vk.queue_family = 0;
+  g_vk.cmd_pool = VK_NULL_HANDLE;
+  g_vk.cmd = VK_NULL_HANDLE;
+  g_vk.fence = VK_NULL_HANDLE;
+  g_vk.staging_buf = VK_NULL_HANDLE;
+  g_vk.staging_mem = VK_NULL_HANDLE;
+  g_vk.staging_mapped = nullptr;
+  g_vk.staging_cap = 0;
+  g_vk.sync_index = 0;
+  g_vk.core_created_device = false;
+  g_vk.has_negotiation = false;
+  g_vk.negotiation = {};
+  g_vk.iface = {};
+  g_vk.lib = lib;
+  g_vk.get_instance_proc_addr = gipa;
+}
+
+bool CreateVulkanContext(std::string* err) {
+  auto fail = [&](const std::string& m) {
+    DestroyVulkanContext();
+    if (err) *err = m;
+    return false;
+  };
+  if (g_vk.device) return true;
+
+  if (!g_vk.lib) {
+    namespace fs = std::filesystem;
+    std::vector<std::string> candidates;
+    if (const char* env = std::getenv("LR_MOLTENVK_PATH"); env && *env) candidates.push_back(env);
+    if (const char* base_raw = SDL_GetBasePath(); base_raw && *base_raw) {
+      fs::path base_dir(base_raw);
+      if (base_dir.filename().empty() && base_dir.has_parent_path()) base_dir = base_dir.parent_path();
+      candidates.push_back((base_dir / "libMoltenVK.dylib").string());
+      candidates.push_back((base_dir.parent_path() / "Frameworks" / "libMoltenVK.dylib").string());
+    }
+    candidates.push_back("libMoltenVK.dylib");
+
+    for (const auto& path : candidates) {
+      g_vk.lib = SDL_LoadObject(path.c_str());
+      if (g_vk.lib) {
+        std::fprintf(stderr, "lr host: loaded Vulkan/MoltenVK from %s\n", path.c_str());
+        break;
+      }
+    }
+    if (!g_vk.lib) return fail(std::string("Vulkan: failed to load libMoltenVK.dylib: ") + SDL_GetError());
+  }
+
+  g_vk.get_instance_proc_addr =
+      reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(g_vk.lib, "vkGetInstanceProcAddr"));
+  if (!g_vk.get_instance_proc_addr) return fail("Vulkan: missing vkGetInstanceProcAddr");
+
+  auto global_proc = [&](auto& fn, const char* name) {
+    fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(g_vk.get_instance_proc_addr(VK_NULL_HANDLE, name));
+    return fn != nullptr;
+  };
+  if (!global_proc(g_vk.EnumerateInstanceExtensionProperties, "vkEnumerateInstanceExtensionProperties") ||
+      !global_proc(g_vk.CreateInstance, "vkCreateInstance"))
+    return fail("Vulkan: missing global entry points");
+
+  uint32_t ext_count = 0;
+  if (g_vk.EnumerateInstanceExtensionProperties(nullptr, &ext_count, nullptr) != VK_SUCCESS)
+    return fail("Vulkan: vkEnumerateInstanceExtensionProperties failed");
+  std::vector<VkExtensionProperties> avail_inst_exts(ext_count);
+  if (ext_count > 0) g_vk.EnumerateInstanceExtensionProperties(nullptr, &ext_count, avail_inst_exts.data());
+  auto has_inst_ext = [&](const char* name) {
+    for (const auto& e : avail_inst_exts)
+      if (std::strcmp(e.extensionName, name) == 0) return true;
+    return false;
+  };
+
+  std::vector<const char*> inst_exts;
+  VkInstanceCreateFlags inst_flags = 0;
+  if (has_inst_ext("VK_KHR_surface")) inst_exts.push_back("VK_KHR_surface");
+  if (has_inst_ext("VK_EXT_metal_surface")) inst_exts.push_back("VK_EXT_metal_surface");
+  if (has_inst_ext("VK_KHR_get_physical_device_properties2"))
+    inst_exts.push_back("VK_KHR_get_physical_device_properties2");
+  if (has_inst_ext("VK_KHR_portability_enumeration")) {
+    inst_exts.push_back("VK_KHR_portability_enumeration");
+    inst_flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+  }
+
+  VkApplicationInfo default_app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  default_app.pApplicationName = "TempestCollection";
+  default_app.pEngineName = "lr_host";
+  default_app.apiVersion = VK_MAKE_API_VERSION(0, 1, 1, 0);
+  const VkApplicationInfo* app_info =
+      (g_vk.has_negotiation && g_vk.negotiation.get_application_info) ? g_vk.negotiation.get_application_info() : nullptr;
+  if (!app_info) app_info = &default_app;
+
+  VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ici.flags = inst_flags;
+  ici.pApplicationInfo = app_info;
+  ici.enabledExtensionCount = uint32_t(inst_exts.size());
+  ici.ppEnabledExtensionNames = inst_exts.data();
+  const VkResult vr = g_vk.CreateInstance(&ici, nullptr, &g_vk.instance);
+  if (vr != VK_SUCCESS) return fail("Vulkan: vkCreateInstance failed (" + std::to_string(vr) + ")");
+
+  auto inst_proc = [&](auto& fn, const char* name) {
+    fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(g_vk.get_instance_proc_addr(g_vk.instance, name));
+    return fn != nullptr;
+  };
+  if (!inst_proc(g_vk.DestroyInstance, "vkDestroyInstance") ||
+      !inst_proc(g_vk.EnumeratePhysicalDevices, "vkEnumeratePhysicalDevices") ||
+      !inst_proc(g_vk.EnumerateDeviceExtensionProperties, "vkEnumerateDeviceExtensionProperties") ||
+      !inst_proc(g_vk.GetPhysicalDeviceMemoryProperties, "vkGetPhysicalDeviceMemoryProperties") ||
+      !inst_proc(g_vk.GetPhysicalDeviceProperties, "vkGetPhysicalDeviceProperties") ||
+      !inst_proc(g_vk.get_device_proc_addr, "vkGetDeviceProcAddr"))
+    return fail("Vulkan: missing instance entry points");
+
+  uint32_t gpu_count = 0;
+  if (g_vk.EnumeratePhysicalDevices(g_vk.instance, &gpu_count, nullptr) != VK_SUCCESS || gpu_count == 0)
+    return fail("Vulkan: no physical devices found");
+  std::vector<VkPhysicalDevice> gpus(gpu_count);
+  if (g_vk.EnumeratePhysicalDevices(g_vk.instance, &gpu_count, gpus.data()) != VK_SUCCESS || gpu_count == 0)
+    return fail("Vulkan: vkEnumeratePhysicalDevices failed");
+  g_vk.gpu = gpus[0];
+
+  VkPhysicalDeviceProperties props{};
+  g_vk.GetPhysicalDeviceProperties(g_vk.gpu, &props);
+  std::fprintf(stderr, "lr host: Vulkan GPU: %s (API %u.%u.%u)\n", props.deviceName,
+               VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+               VK_API_VERSION_PATCH(props.apiVersion));
+
+  uint32_t dev_ext_count = 0;
+  g_vk.EnumerateDeviceExtensionProperties(g_vk.gpu, nullptr, &dev_ext_count, nullptr);
+  std::vector<VkExtensionProperties> avail_dev_exts(dev_ext_count);
+  if (dev_ext_count > 0)
+    g_vk.EnumerateDeviceExtensionProperties(g_vk.gpu, nullptr, &dev_ext_count, avail_dev_exts.data());
+  std::vector<const char*> req_dev_exts;
+  for (const auto& e : avail_dev_exts)
+    if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0) {
+      req_dev_exts.push_back("VK_KHR_portability_subset");
+      break;
+    }
+
+  if (!g_vk.has_negotiation || !g_vk.negotiation.create_device)
+    return fail("Vulkan: core did not provide create_device negotiation callback");
+
+  retro_vulkan_context ctx{};
+  if (!g_vk.negotiation.create_device(&ctx, g_vk.instance, g_vk.gpu, VK_NULL_HANDLE, g_vk.get_instance_proc_addr,
+                                      req_dev_exts.data(), unsigned(req_dev_exts.size()), nullptr, 0, nullptr))
+    return fail("Vulkan: core create_device failed");
+
+  g_vk.core_created_device = true;
+  g_vk.gpu = ctx.gpu;
+  g_vk.device = ctx.device;
+  g_vk.queue = ctx.queue;
+  g_vk.queue_family = ctx.queue_family_index;
+
+  auto dev_proc = [&](auto& fn, const char* name) {
+    fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(g_vk.get_device_proc_addr(g_vk.device, name));
+    return fn != nullptr;
+  };
+  const bool ok = dev_proc(g_vk.DestroyDevice, "vkDestroyDevice") &&
+                  dev_proc(g_vk.DeviceWaitIdle, "vkDeviceWaitIdle") &&
+                  dev_proc(g_vk.CreateCommandPool, "vkCreateCommandPool") &&
+                  dev_proc(g_vk.DestroyCommandPool, "vkDestroyCommandPool") &&
+                  dev_proc(g_vk.AllocateCommandBuffers, "vkAllocateCommandBuffers") &&
+                  dev_proc(g_vk.ResetCommandBuffer, "vkResetCommandBuffer") &&
+                  dev_proc(g_vk.BeginCommandBuffer, "vkBeginCommandBuffer") &&
+                  dev_proc(g_vk.EndCommandBuffer, "vkEndCommandBuffer") &&
+                  dev_proc(g_vk.CmdPipelineBarrier, "vkCmdPipelineBarrier") &&
+                  dev_proc(g_vk.CmdCopyImageToBuffer, "vkCmdCopyImageToBuffer") &&
+                  dev_proc(g_vk.CreateBuffer, "vkCreateBuffer") &&
+                  dev_proc(g_vk.DestroyBuffer, "vkDestroyBuffer") &&
+                  dev_proc(g_vk.GetBufferMemoryRequirements, "vkGetBufferMemoryRequirements") &&
+                  dev_proc(g_vk.AllocateMemory, "vkAllocateMemory") &&
+                  dev_proc(g_vk.FreeMemory, "vkFreeMemory") &&
+                  dev_proc(g_vk.BindBufferMemory, "vkBindBufferMemory") &&
+                  dev_proc(g_vk.MapMemory, "vkMapMemory") &&
+                  dev_proc(g_vk.UnmapMemory, "vkUnmapMemory") &&
+                  dev_proc(g_vk.CreateFence, "vkCreateFence") &&
+                  dev_proc(g_vk.DestroyFence, "vkDestroyFence") &&
+                  dev_proc(g_vk.WaitForFences, "vkWaitForFences") &&
+                  dev_proc(g_vk.ResetFences, "vkResetFences") &&
+                  dev_proc(g_vk.QueueSubmit, "vkQueueSubmit");
+  if (!ok) return fail("Vulkan: missing device entry points");
+
+  VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  pci.queueFamilyIndex = g_vk.queue_family;
+  if (g_vk.CreateCommandPool(g_vk.device, &pci, nullptr, &g_vk.cmd_pool) != VK_SUCCESS)
+    return fail("Vulkan: vkCreateCommandPool failed");
+
+  VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  cbai.commandPool = g_vk.cmd_pool;
+  cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  cbai.commandBufferCount = 1;
+  if (g_vk.AllocateCommandBuffers(g_vk.device, &cbai, &g_vk.cmd) != VK_SUCCESS)
+    return fail("Vulkan: vkAllocateCommandBuffers failed");
+
+  VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  if (g_vk.CreateFence(g_vk.device, &fci, nullptr, &g_vk.fence) != VK_SUCCESS)
+    return fail("Vulkan: vkCreateFence failed");
+
+  g_vk.iface = {};
+  g_vk.iface.interface_type = RETRO_HW_RENDER_INTERFACE_VULKAN;
+  g_vk.iface.interface_version = RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION;
+  g_vk.iface.handle = &g_vk;
+  g_vk.iface.instance = g_vk.instance;
+  g_vk.iface.gpu = g_vk.gpu;
+  g_vk.iface.device = g_vk.device;
+  g_vk.iface.get_device_proc_addr = g_vk.get_device_proc_addr;
+  g_vk.iface.get_instance_proc_addr = g_vk.get_instance_proc_addr;
+  g_vk.iface.queue = g_vk.queue;
+  g_vk.iface.queue_index = g_vk.queue_family;
+  g_vk.iface.set_image = VkSetImage;
+  g_vk.iface.get_sync_index = VkGetSyncIndex;
+  g_vk.iface.get_sync_index_mask = VkGetSyncIndexMask;
+  g_vk.iface.set_command_buffers = VkSetCommandBuffers;
+  g_vk.iface.wait_sync_index = VkWaitSyncIndex;
+  g_vk.iface.lock_queue = VkLockQueue;
+  g_vk.iface.unlock_queue = VkUnlockQueue;
+  g_vk.iface.set_signal_semaphore = VkSetSignalSemaphore;
+  return true;
+}
+
+void ReadbackVulkanFrame(unsigned w, unsigned h) {
+  auto clear_sems = [] {
+    g_vk.wait_semaphores.clear();
+    g_vk.signal_semaphore = VK_NULL_HANDLE;
+  };
+  if (!g_vk.device || !g_vk.current_image || !g_vk.current_image->create_info.image) {
+    clear_sems();
+    return;
+  }
+  const size_t bytes = size_t(w) * h * 4;
+  if (!VkEnsureStaging(bytes)) {
+    std::fprintf(stderr, "lr host: Vulkan staging allocation failed (%ux%u)\n", w, h);
+    clear_sems();
+    return;
+  }
+
+  const VkImage img = g_vk.current_image->create_info.image;
+  const VkImageLayout orig_layout = g_vk.current_image->image_layout;
+
+  if (g_vk.ResetCommandBuffer(g_vk.cmd, 0) != VK_SUCCESS) {
+    clear_sems();
+    return;
+  }
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (g_vk.BeginCommandBuffer(g_vk.cmd, &bi) != VK_SUCCESS) {
+    clear_sems();
+    return;
+  }
+
+  VkImageMemoryBarrier b1{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b1.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  b1.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  b1.oldLayout = orig_layout;
+  b1.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  b1.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b1.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b1.image = img;
+  b1.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  g_vk.CmdPipelineBarrier(
+      g_vk.cmd,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b1);
+
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = {w, h, 1};
+  g_vk.CmdCopyImageToBuffer(g_vk.cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_vk.staging_buf, 1, &region);
+
+  VkImageMemoryBarrier b2 = b1;
+  b2.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  b2.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  b2.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  b2.newLayout = orig_layout;
+  g_vk.CmdPipelineBarrier(g_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
+                          nullptr, 0, nullptr, 1, &b2);
+
+  if (g_vk.EndCommandBuffer(g_vk.cmd) != VK_SUCCESS) {
+    clear_sems();
+    return;
+  }
+
+  std::vector<VkPipelineStageFlags> wait_stages(g_vk.wait_semaphores.size(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  if (!g_vk.wait_semaphores.empty()) {
+    si.waitSemaphoreCount = uint32_t(g_vk.wait_semaphores.size());
+    si.pWaitSemaphores = g_vk.wait_semaphores.data();
+    si.pWaitDstStageMask = wait_stages.data();
+  }
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &g_vk.cmd;
+  if (g_vk.signal_semaphore != VK_NULL_HANDLE) {
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &g_vk.signal_semaphore;
+  }
+
+  VkResult submit_res = VK_SUCCESS;
+  {
+    std::lock_guard<std::mutex> lock(g_vk.queue_mutex);
+    submit_res = g_vk.QueueSubmit(g_vk.queue, 1, &si, g_vk.fence);
+  }
+  clear_sems();
+  if (submit_res != VK_SUCCESS) {
+    std::fprintf(stderr, "lr host: vkQueueSubmit failed (%d)\n", int(submit_res));
+    return;
+  }
+  const VkResult wait_res = g_vk.WaitForFences(g_vk.device, 1, &g_vk.fence, VK_TRUE, UINT64_MAX);
+  g_vk.ResetFences(g_vk.device, 1, &g_vk.fence);
+  if (wait_res != VK_SUCCESS) {
+    std::fprintf(stderr, "lr host: vkWaitForFences failed (%d)\n", int(wait_res));
+    return;
+  }
+
+  ++g_new_frames;
+  g_frame.width = w;
+  g_frame.height = h;
+  g_frame.pixels.resize(size_t(w) * h);
+  const auto* src = static_cast<const uint8_t*>(g_vk.staging_mapped);
+  const VkFormat fmt = g_vk.current_image->create_info.format;
+  const bool bgra = (fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB);
+  const bool flip = g_hw.bottom_left_origin;
+  if (bgra) {
+    for (unsigned y = 0; y < h; ++y) {
+      const unsigned sy = flip ? (h - 1 - y) : y;
+      std::memcpy(&g_frame.pixels[size_t(y) * w], src + size_t(sy) * w * 4, size_t(w) * 4);
+    }
+  } else {
+    for (unsigned y = 0; y < h; ++y) {
+      const unsigned sy = flip ? (h - 1 - y) : y;
+      const uint8_t* row = src + size_t(sy) * w * 4;
+      uint32_t* dst = &g_frame.pixels[size_t(y) * w];
+      for (unsigned x = 0; x < w; ++x) {
+        const size_t o = size_t(x) * 4;
+        dst[x] = 0xFF000000u | (uint32_t(row[o]) << 16) | (uint32_t(row[o + 1]) << 8) | uint32_t(row[o + 2]);
+      }
+    }
+  }
+  g_vk.sync_index = (g_vk.sync_index + 1) & 1u;
+}
+#endif  // __APPLE__ && LR_HOST_VULKAN
+
 void LogCb(enum retro_log_level level, const char* fmt, ...) {
   static const bool debug = std::getenv("LR_LOG_DEBUG") != nullptr;   // LR_LOG_DEBUG=1: the core's debug lines too
   if (level < RETRO_LOG_INFO && !debug) return;
@@ -197,6 +715,9 @@ bool EnvCb(unsigned cmd, void* data) {
 #ifdef _WIN32
       *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_OPENGL_CORE;
       return true;
+#elif defined(__APPLE__) && defined(LR_HOST_VULKAN)
+      *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_VULKAN;
+      return true;
 #else
       return false;
 #endif
@@ -216,10 +737,37 @@ bool EnvCb(unsigned cmd, void* data) {
       g_hw = *hw;
       g_hw_requested = true;
       return true;
+#elif defined(__APPLE__) && defined(LR_HOST_VULKAN)
+      auto* hw = static_cast<retro_hw_render_callback*>(data);
+      if (hw->context_type != RETRO_HW_CONTEXT_VULKAN) return false;
+      g_hw = *hw;
+      g_hw_requested = true;
+      return true;
 #else
       return false;
 #endif
     }
+#if defined(__APPLE__) && defined(LR_HOST_VULKAN)
+    case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: {
+      auto* sup = static_cast<retro_hw_render_context_negotiation_interface*>(data);
+      sup->interface_type = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN;
+      sup->interface_version = 1;
+      return true;
+    }
+    case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: {
+      const auto* neg = static_cast<const retro_hw_render_context_negotiation_interface*>(data);
+      if (!neg || neg->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) return false;
+      g_vk.negotiation = *static_cast<const retro_hw_render_context_negotiation_interface_vulkan*>(data);
+      g_vk.has_negotiation = true;
+      return true;
+    }
+    case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE: {
+      if (!g_vk.device) return false;
+      *static_cast<const retro_hw_render_interface**>(data) =
+          reinterpret_cast<const retro_hw_render_interface*>(&g_vk.iface);
+      return true;
+    }
+#endif
     case RETRO_ENVIRONMENT_GET_VARIABLE: {
       auto* v = static_cast<retro_variable*>(data);
       const std::string key = v->key ? v->key : "";
@@ -336,6 +884,8 @@ void VideoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     const bool flip = g_hw.bottom_left_origin;
     for (unsigned y = 0; y < h; ++y)
       std::memcpy(&g_frame.pixels[size_t(y) * w], &tmp[size_t(flip ? h - 1 - y : y) * w], size_t(w) * 4);
+#elif defined(__APPLE__) && defined(LR_HOST_VULKAN)
+    ReadbackVulkanFrame(w, h);
 #endif
     return;
   }
@@ -399,6 +949,12 @@ void* CoreProc(const char* name) {
 
 void Reset() {
   if (!g_core.dll || !g_core.game_loaded) return;
+#if defined(__APPLE__) && defined(LR_HOST_VULKAN)
+  // Reset destroys and recreates core presentation images; drop any stale pointer/semaphores before retro_reset.
+  g_vk.current_image = nullptr;
+  g_vk.wait_semaphores.clear();
+  g_vk.signal_semaphore = VK_NULL_HANDLE;
+#endif
   using Fn = void (*)();
   if (auto f = reinterpret_cast<Fn>(SDL_LoadFunction(g_core.dll, "retro_reset"))) f();
 }
@@ -439,9 +995,16 @@ bool Load(const std::string& core_dll, const std::string& game, const std::strin
   g_audio.clear();
   g_new_frames = 0;
   g_rotation = 0;
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && defined(LR_HOST_VULKAN))
   g_hw = {};
   g_hw_requested = false;
+#endif
+#if defined(__APPLE__) && defined(LR_HOST_VULKAN)
+  g_vk.current_image = nullptr;
+  g_vk.wait_semaphores.clear();
+  g_vk.signal_semaphore = VK_NULL_HANDLE;
+  g_vk.has_negotiation = false;
+  g_vk.negotiation = {};
 #endif
 
   g_core.set_environment(EnvCb);
@@ -463,10 +1026,24 @@ bool Load(const std::string& core_dll, const std::string& game, const std::strin
 #ifdef _WIN32
   if (g_hw_requested) {
     if (!SizeFramebuffer(int(g_av.geometry.max_width), int(g_av.geometry.max_height))) {
+      g_core.game_loaded = false;
+      g_core.unload_game();
+      g_core.deinit();
+      DestroyContext();
       if (err) *err = "GL: framebuffer incomplete";
       return false;
     }
     SDL_GL_MakeCurrent(g_glwin, g_gl);
+    if (g_hw.context_reset) g_hw.context_reset();
+  }
+#elif defined(__APPLE__) && defined(LR_HOST_VULKAN)
+  if (g_hw_requested) {
+    if (!CreateVulkanContext(err)) {
+      g_core.game_loaded = false;
+      g_core.unload_game();
+      g_core.deinit();
+      return false;
+    }
     if (g_hw.context_reset) g_hw.context_reset();
   }
 #endif
@@ -480,12 +1057,14 @@ void Unload() {
   if (g_gl) SDL_GL_MakeCurrent(g_glwin, g_gl);
 #endif
   g_core.unload_game();
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && defined(LR_HOST_VULKAN))
   if (g_hw_requested && g_hw.context_destroy) g_hw.context_destroy();
 #endif
   g_core.deinit();
 #ifdef _WIN32
   DestroyContext();
+#elif defined(__APPLE__) && defined(LR_HOST_VULKAN)
+  DestroyVulkanContext();
 #endif
   // The core's threads / statics may outlive deinit: leave the shared library loaded until exit.
 }

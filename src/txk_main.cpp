@@ -10,6 +10,10 @@
 //   --opt=key=value                       a core option (vita3k_...) for this run
 //   --wav=<file.wav>                      dump the audio
 //   --userdata=<dir>                      save folder (default userdata next to the program)
+//   --core=<path>                         Vita3K libretro core path (overrides TXK_CORE and default lookup)
+//   --firmware=<dir>                      folder containing PSVUPDAT.PUP (overrides TXK_FIRMWARE and default lookup)
+//   --system=<dir>                        core system folder (default system/ next to program, or <userdata>/system)
+//   --winsize=WxH                         a window of this size, not fullscreen (tests)
 //   --setopt=F:key=value                  change a core option at frame F (headless; tests); also button_prompts=
 //                                         xbox / playstation (the menu's Button prompts, saved like the menu does)
 //   --reset=F                             restart the game at frame F (headless; tests)
@@ -36,14 +40,17 @@
 // F11 fullscreen, Esc = settings menu.
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#ifdef _WIN32
 #include <windows.h>
 #undef min
 #undef max
+#endif
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -56,6 +63,7 @@
 #include "settings.h"
 #include "volume.h"
 #include "txk_menu.h"
+#include "txk_persist.h"
 #include "vita_pkg.h"
 #include "lr_host.h"
 
@@ -65,7 +73,7 @@ namespace {
 
 const char* kDefaults = R"(# TxK settings.
 
-# 1 = start fullscreen (F11 toggles and saves it).
+# 1 = start fullscreen (F11 / Cmd+Ctrl+F toggles and saves it).
 fullscreen = 1
 # 1 = wait for the display when presenting (no tearing).
 vsync = 1
@@ -82,7 +90,14 @@ player_name = Player
 vita3k_resolution_multiplier = 1
 # Anisotropic texture filtering: 1 (off), 2, 4, 8, 16.
 vita3k_anisotropic_filtering = 16
-
+)"
+#ifdef __APPLE__
+R"(# Apple Silicon uses 16 KB host pages vs Vita's 4 KB guest pages; disabling write-protected memory mapping avoids
+# continuous EXC_BAD_ACCESS trap spam while keeping TxK rendering cleanly.
+vita3k_memory_mapping = disabled
+)"
+#endif
+R"(
 # Picture scaling to the window: smooth (bilinear) or sharp (nearest pixel).
 picture_filter = sharp
 )";
@@ -97,136 +112,31 @@ struct MemSeq { int f0, f1; std::string dir; uint32_t start, len; };
 struct PeekAddr { uint32_t addr; uint32_t off; bool ptr; };
 struct PeekLog { int f0, f1; std::string path; std::vector<PeekAddr> addrs; FILE* out = nullptr; };
 
-using ReadFn = size_t (*)(uint32_t, void*, size_t);
-using WriteFn = size_t (*)(uint32_t, const void*, size_t);
-using RangeFn = uint32_t (*)(uint32_t, uint32_t*);
+using txk_persist::RangeFn;
+using txk_persist::ReadFn;
+using txk_persist::WriteFn;
 
-// The game's button prompts, rewritten for our pad layout (txk_menu.cpp). The texts sit in the game's data (eboot.bin,
-// loaded as is) and are overwritten in guest memory, each with a replacement no longer than it, zero-padded:
-// - SELECT -> LB in the three prompts that name it (title options, level select mode, pause quit), and level select's
-//   "& BUTTON STARTS" ('&' is the Cross symbol of the title font) -> A: exact strings, found by their bytes and
-//   terminators.
-// - The Vita button symbols of its menu font, in every text that says "button": 0x84 Cross -> A, 0x85 Circle -> B,
-//   0x82 Triangle -> Y, 0x83 Square -> X, 0x88 / 0x89 L / R -> LT / RT (the d-pad arrows 0x80 0x81 0x86 0x87 stay).
-//   Where "LT" / "RT" make a text longer, a colour code (~9xxx) is dropped from it to make room.
-// Tried every 120 frames until done (at most 30 tries); again after a restart of the game (g_restarts).
-// Menu "Button prompts" (setting button_prompts): "xbox" (default) rewrites them; "playstation" keeps the game's own
-// texts - switching to it puts back the bytes every write replaced (g_prompt_originals), so it applies at once.
+// The game's button prompts, rewritten for our pad layout (txk_menu.cpp; logic in txk_persist.h).
 int g_restarts = 0;
-std::vector<std::pair<uint32_t, std::string>> g_prompt_originals;   // (guest address, the bytes before our write)
+txk_persist::PromptPatchState g_prompt_state;
 
 bool XboxPrompts() { return settings::Str("button_prompts", "xbox") != "playstation"; }
 
-// A text with the button symbols named for the Xbox pad, fitted into `room` bytes; empty if it can't be.
-std::string XboxGlyphs(const std::string& s, size_t room) {
-  std::string out;
-  for (char ch : s) {
-    switch (static_cast<uint8_t>(ch)) {
-      case 0x82: out += 'Y'; break;
-      case 0x83: out += 'X'; break;
-      case 0x84: out += 'A'; break;
-      case 0x85: out += 'B'; break;
-      case 0x88: out += "LT"; break;
-      case 0x89: out += "RT"; break;
-      default: out += ch;
-    }
-  }
-  while (out.size() > room) {   // drop the last colour code
-    size_t at = std::string::npos;
-    for (size_t i = out.size(); i-- > 0;)
-      if (out[i] == '~' && i + 5 <= out.size() && out[i + 1] == '9') { at = i; break; }
-    if (at == std::string::npos) return "";
-    out.erase(at, 5);
-  }
-  return out;
-}
-
 void PatchPrompts(int frame) {
-  struct Patch { std::string from, to; bool done = false; };
-  static std::vector<Patch> patches = {
-      {"_?PRESS ~7779SELECT_? FOR OPTIONS", "_?PRESS ~7779LB_? FOR OPTIONS"},
-      {"~9999PRESS SELECT TO CHANGE MODE", "~9999PRESS LB TO CHANGE MODE"},
-      {"~9909PRESS _1START ~9909TO RESUME OR _3SELECT ~9909TO QUIT", "~9909PRESS _1START ~9909TO RESUME OR _3LB ~9909TO QUIT"},
-      // Level select, in the title font: '&' is its Cross symbol (elsewhere '&' is an ampersand, so only here).
-      {"_1DIRECTIONAL BUTTONS SELECT LEVEL   ~7779&  _1BUTTON STARTS", "_1DIRECTIONAL BUTTONS SELECT LEVEL   ~7779A  _1BUTTON STARTS"},
-  };
-  static bool glyphs_done = false;
-  static int tries = 0, epoch = 0;
-  if (epoch != g_restarts) {
-    epoch = g_restarts;
-    tries = 0;
-    glyphs_done = false;
-    for (auto& p : patches) p.done = false;
-    g_prompt_originals.clear();   // (a restart reloads the game's own texts)
-  }
-  if (!XboxPrompts() || tries >= 30 || frame % 120 != 119) return;
-  bool all = glyphs_done;
-  for (auto& p : patches) all &= p.done;
-  if (all) return;
-  ++tries;
+  if (g_prompt_state.epoch != g_restarts) g_prompt_state.Reset(g_restarts);
+  if (!XboxPrompts() || g_prompt_state.tries >= 30 || frame % 120 != 119) return;
+  if (g_prompt_state.AllDone()) return;
   auto rd = reinterpret_cast<ReadFn>(lr::CoreProc("llama_vita_read"));
   auto wr = reinterpret_cast<WriteFn>(lr::CoreProc("llama_vita_write"));
   auto next = reinterpret_cast<RangeFn>(lr::CoreProc("llama_vita_next_range"));
-  if (!rd || !wr || !next) { tries = 30; std::fprintf(stderr, "prompts: the core can't write guest memory\n"); return; }
-  auto eq = [](uint8_t a, char b) { return a == static_cast<uint8_t>(b); };   // bytes (the symbols are >= 0x80)
-  // The game's own image is loaded at 0x81000000 and up; its data is a few MB at most.
-  std::vector<uint8_t> buf;
-  uint32_t len = 0;
-  int glyph_texts = 0;
-  for (uint32_t at = next(0x81000000u, &len); at && at < 0x84000000u; at = next(at + len, &len)) {
-    if (len > (64u << 20)) continue;
-    buf.resize(len);
-    rd(at, buf.data(), len);
-    bool found_here = false;
-    for (auto& p : patches) {
-      if (p.done) continue;
-      const std::string want = std::string(1, '\0') + p.from + '\0';   // whole string: terminator before and after
-      auto it = std::search(buf.begin(), buf.end(), want.begin(), want.end(), eq);
-      if (it == buf.end()) continue;
-      const uint32_t addr = at + uint32_t(it - buf.begin()) + 1;
-      std::string out = p.to;
-      out.resize(p.from.size(), '\0');
-      g_prompt_originals.push_back({addr, p.from});
-      p.done = wr(addr, out.data(), out.size()) == out.size();
-      found_here = true;
-      std::fprintf(stderr, "prompts: %s at %08X: %.40s\n", p.done ? "rewritten" : "write failed", addr, p.to.c_str());
-    }
-    // The symbols: in the range that holds the game's texts (where the SELECT prompts are), once.
-    if (glyphs_done || !found_here) continue;
-    glyphs_done = true;
-    for (size_t i = 0; i < buf.size(); ++i) {
-      const uint8_t c = buf[i];
-      if (!(c == 0x82 || c == 0x83 || c == 0x84 || c == 0x85 || c == 0x88 || c == 0x89)) continue;
-      size_t s = i, e = i;
-      while (s > 0 && buf[s - 1]) --s;
-      while (e < buf.size() && buf[e]) ++e;
-      const std::string text(reinterpret_cast<const char*>(buf.data() + s), e - s);
-      i = e;   // next text
-      bool is_text = text.find("utton") != std::string::npos;   // "button" / "Button": a prompt, not other data
-      for (char ch : text) {
-        const uint8_t u = static_cast<uint8_t>(ch);
-        if (!(u == '\n' || (u >= 0x20 && u < 0x7F) || (u >= 0x80 && u <= 0x89))) is_text = false;
-      }
-      if (!is_text) continue;
-      std::string out = XboxGlyphs(text, text.size());
-      if (out.empty()) { std::fprintf(stderr, "prompts: no room in a text at %08zX\n", at + s); continue; }
-      out.resize(text.size(), '\0');
-      g_prompt_originals.push_back({at + uint32_t(s), text});
-      if (wr(at + uint32_t(s), out.data(), out.size()) == out.size()) ++glyph_texts;
-    }
-    std::fprintf(stderr, "prompts: button symbols named in %d texts\n", glyph_texts);
-  }
+  txk_persist::ApplyPromptPatches(g_prompt_state, rd, wr, next);
 }
 
 // The menu's "Button prompts" changed: back to the game's own texts, or (Xbox) rewritten again from the next try.
 void PromptsChanged() {
   if (XboxPrompts()) { ++g_restarts; return; }   // (only resets PatchPrompts' state; the game's texts are as loaded)
   auto wr = reinterpret_cast<WriteFn>(lr::CoreProc("llama_vita_write"));
-  int n = 0;
-  for (auto& [addr, bytes] : g_prompt_originals)
-    if (wr && wr(addr, bytes.data(), bytes.size()) == bytes.size()) ++n;
-  std::fprintf(stderr, "prompts: %d of %zu texts put back (PlayStation prompts)\n", n, g_prompt_originals.size());
-  g_prompt_originals.clear();
+  txk_persist::RestorePromptOriginals(g_prompt_state, wr);
 }
 
 // The player's name for TxK's high scores. The game takes it from the PSN ID (sceNpManagerGetNpId) when it starts,
@@ -305,42 +215,6 @@ bool WriteWav(const std::string& path, const std::vector<int16_t>& s, uint32_t r
   return true;
 }
 
-// The game: a folder holding eboot.bin and sce_sys\param.sfo (TxK: PCSB00494), else TxK's PSN package (.pkg, any
-// region: the core runs it with its licence, vita_pkg.h).
-std::string FindGame(const std::string& given) {
-  if (!given.empty()) return given;
-  const fs::path base(SDL_GetBasePath());
-  const std::vector<fs::path> dirs = {base, base / "game", base.parent_path().parent_path()};
-  for (const fs::path& d : dirs) {
-    std::error_code ec;
-    for (auto& e : fs::directory_iterator(d, ec)) {
-      if (e.is_directory() && fs::exists(e.path() / "eboot.bin") && fs::exists(e.path() / "sce_sys" / "param.sfo") &&
-          e.path().filename().string().rfind("PCS", 0) == 0)
-        return e.path().string();
-    }
-  }
-  const fs::path pkg = vitapkg::FindTxK(dirs);
-  return pkg.empty() ? std::string() : pkg.string();
-}
-
-// The firmware .pup files into system\vita3k\ under the names the core reads them by (hard links: no second copy).
-void PlaceFirmware(const fs::path& vita_dir) {
-  const fs::path base(SDL_GetBasePath());
-  fs::path src;
-  for (const fs::path& d : {base / "vita_firmware", base.parent_path().parent_path() / "vita_firmware"})
-    if (fs::exists(d / "PSVUPDAT.PUP")) { src = d; break; }
-  if (src.empty()) return;
-  fs::create_directories(vita_dir);
-  const std::pair<const char*, const char*> parts[] = {{"PSVUPDAT.PUP", "firmware.pup"}, {"PSP2UPDAT.PUP", "font.pup"}};
-  for (auto [from, to] : parts) {
-    std::error_code ec;
-    if (!fs::exists(src / from) || fs::exists(vita_dir / to)) continue;
-    fs::create_hard_link(src / from, vita_dir / to, ec);
-    if (ec) fs::copy_file(src / from, vita_dir / to, ec);
-    std::fprintf(stderr, "firmware: %s -> %s%s\n", from, (vita_dir / to).string().c_str(), ec ? " (failed)" : "");
-  }
-}
-
 // Game buttons: the functions bound in the settings menu (txk_menu.cpp). Fixed: the d-pad (and the sticks, passed
 // as they are), Back = settings menu, the keyboard.
 uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
@@ -373,9 +247,9 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string game, wav, userdata, winshot_file;
+  std::string game, core_arg, firmware_dir, system_override, wav, userdata, winshot_file;
   bool headless = false, from_launcher = false;
-  int frames = -1, menu_test = 0, winshot_at = -1;
+  int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
   struct SetOpt { int frame; std::string key, value; };
   std::vector<SetOpt> setopts;
   std::vector<int> resets;
@@ -407,6 +281,10 @@ int main(int argc, char** argv) {
     else if (a.rfind("--frames=", 0) == 0) frames = std::atoi(val("--frames=").c_str());
     else if (a.rfind("--wav=", 0) == 0) wav = val("--wav=");
     else if (a.rfind("--userdata=", 0) == 0) userdata = val("--userdata=");
+    else if (a.rfind("--core=", 0) == 0) core_arg = val("--core=");
+    else if (a.rfind("--firmware=", 0) == 0) firmware_dir = val("--firmware=");
+    else if (a.rfind("--system=", 0) == 0) system_override = val("--system=");
+    else if (a.rfind("--winsize=", 0) == 0) std::sscanf(val("--winsize=").c_str(), "%dx%d", &win_w, &win_h);
     else if (a.rfind("--opt=", 0) == 0) {
       const std::string v = val("--opt=");
       const size_t eq = v.find('=');
@@ -482,22 +360,27 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  const fs::path base(SDL_GetBasePath());
-  const fs::path udir = userdata.empty() ? base / "userdata" : fs::absolute(userdata);
+  const fs::path base = txk_persist::CleanDir(fs::path(SDL_GetBasePath()));
+  const fs::path cwd = fs::current_path();
+  const bool userdata_given = !userdata.empty();
+  const fs::path udir = userdata_given ? fs::absolute(userdata) : base / "userdata";
   fs::create_directories(udir);
   if (from_launcher) runlog::Start(udir, "txk");   // no console: userdata\logs\txk.log
   settings::SetDefaultText(kDefaults);
   settings::Load((udir / "txk_settings.txt").string());
   volume::Init(udir, "txk");
   txk_menu::Install(from_launcher);
-  game = FindGame(game);
+  const char* game_env = std::getenv("TXK_GAME");
+  game = txk_persist::FindGame(game, base, cwd, game_env ? game_env : "");
   if (game.empty()) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TxK", "Put your TxK game folder (e.g. PCSB00494) or its .pkg in the game folder next to the program.",
-                             nullptr);
+    const char* msg = "Put your TxK game folder (e.g. PCSB00494) or its .pkg in the game folder next to the program.";
+    std::fprintf(stderr, "%s\n", msg);
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TxK", msg, nullptr);
     return 1;
   }
-  const fs::path system_dir = base / "system";
-  PlaceFirmware(system_dir / "vita3k");
+  const fs::path system_dir = txk_persist::ResolveSystemDir(system_override, base, udir, userdata_given);
+  const char* fw_env = std::getenv("TXK_FIRMWARE");
+  txk_persist::PlaceFirmware(system_dir / "vita3k", firmware_dir, base, cwd, fw_env ? fw_env : "");
   if (vitapkg::LowerExt(game) == ".pkg") {   // a PSN package: the core needs its licence beside it (or installed)
     vitapkg::Info info;
     const bool known = vitapkg::ReadInfo(game, &info);
@@ -516,6 +399,11 @@ int main(int argc, char** argv) {
   // Core options: vita3k_* keys from the settings file, then --opt. Signed in to PSN (and "online", below) by
   // default: TxK then asks for the account's name for its high scores (SetPlayerName).
   lr::SetOption("vita3k_psn_signed_in", "enabled");
+#ifdef __APPLE__
+  // Default before reading txk_settings.txt so existing settings files without this key also avoid Apple Silicon
+  // 16 KB page-size write-protect trap spam, while explicit txk_settings.txt / --opt= values still override it.
+  lr::SetOption("vita3k_memory_mapping", "disabled");
+#endif
   {
     std::ifstream f(udir / "txk_settings.txt");
     std::string line;
@@ -532,11 +420,18 @@ int main(int argc, char** argv) {
   for (auto& [k, v] : opts) lr::SetOption(k, v);
   // (read by the core's sceMsgDialogInit, our branch llamasoft-vita). The process environment, before the DLL loads:
   // the core has its own C runtime, which copies the environment when it starts (_putenv would only reach ours).
+#ifdef _WIN32
   SetEnvironmentVariableA("VITA3K_AUTO_OK_DIALOG", settings::Str("auto_ok_dialog", "").c_str());
   SetEnvironmentVariableA("VITA3K_NP_ONLINE", "1");   // (our branch: the NP service state says ONLINE when signed in)
+#else
+  setenv("VITA3K_AUTO_OK_DIALOG", settings::Str("auto_ok_dialog", "").c_str(), 1);
+  setenv("VITA3K_NP_ONLINE", "1", 1);
+#endif
 
   std::string err;
-  if (!lr::Load((base / "vita3k_libretro.dll").string(), game, system_dir.string(), udir.string(), &err)) {
+  const char* core_env = std::getenv("TXK_CORE");
+  const std::string core_dll = txk_persist::ResolveCorePath(core_arg, base, core_env ? core_env : "");
+  if (!lr::Load(core_dll, game, system_dir.string(), udir.string(), &err)) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TxK", err.c_str(), nullptr);
     return 1;
@@ -644,10 +539,11 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  SDL_Window* win = SDL_CreateWindow("TxK", 1440, 816, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  SDL_Window* win = SDL_CreateWindow("TxK", win_w > 0 ? win_w : 1440, win_h > 0 ? win_h : 816,
+                                     SDL_WINDOW_RESIZABLE | (win_w > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY));
   SDL_Renderer* ren = win ? SDL_CreateRenderer(win, nullptr) : nullptr;
   if (!ren) { std::fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
-  if (settings::Num("fullscreen", 1) != 0) SDL_SetWindowFullscreen(win, true);
+  if (settings::Num("fullscreen", 1) != 0 && win_w <= 0) SDL_SetWindowFullscreen(win, true);
   SDL_SetRenderVSync(ren, settings::Num("vsync", 1) != 0 ? 1 : 0);
   SDL_HideCursor();
   SDL_Texture* tex = nullptr;
@@ -679,7 +575,13 @@ int main(int argc, char** argv) {
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_EVENT_QUIT) running = false;
       else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !menu::IsOpen()) menu::Open();
-      else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11)
+      else if (e.type == SDL_EVENT_KEY_DOWN &&
+               (e.key.scancode == SDL_SCANCODE_F11
+#ifdef __APPLE__
+                || (e.key.scancode == SDL_SCANCODE_F && (e.key.mod & SDL_KMOD_GUI) && (e.key.mod & SDL_KMOD_CTRL) &&
+                    !(e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
+#endif
+               ))
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
       else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) SDL_HideCursor();
       else if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) SDL_ShowCursor();
