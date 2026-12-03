@@ -19,6 +19,7 @@
 #include "t3k_runtime/game/TempestControllerCalibration.h"
 #include "t3k_runtime/game/TempestRotaryCalibration.h"
 #include "t3k_runtime/native_collection_config.h"
+#include "path_util.h"
 #include "pixfont.h"
 #include <cstdio>
 #include <cstring>
@@ -27,9 +28,11 @@ using namespace tempest_native;
 namespace fs=std::filesystem;
 std::string FindDisc(const std::string& given) {
   if (!given.empty()) return given;
-  fs::path base(SDL_GetBasePath());
+  const char* bp = SDL_GetBasePath();
+  const fs::path base = bp ? fs::path(bp) : fs::current_path();
+  const fs::path parent = path_util::BaseParent(base);
   std::vector<fs::path> dirs = {base, base / "game", fs::current_path(), fs::current_path() / "Nuance_067",
-                                base.parent_path().parent_path() / "Nuance_067"};
+                                parent, parent / "game", parent / "Nuance_067"};
   // the compressed image (tools/t3k_compress.py) wins over an .iso / .mdf in the same folder
   for (auto& d : dirs) {
     std::error_code ec;

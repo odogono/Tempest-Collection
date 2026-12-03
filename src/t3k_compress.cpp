@@ -1,6 +1,8 @@
 // t3k_compress.cpp - see t3k_compress.h. A port of tools/t3k_compress.py (the same steps and checks).
 #include "t3k_compress.h"
 
+#include "path_util.h"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -54,19 +56,19 @@ std::vector<std::string> SndfileCandidates(const fs::path& hint) {
     if (fs::is_directory(hint, ec)) {
       base = hint;
     } else {
-      add(hint.string());
+      add(path_util::PathUtf8(hint));
       base = hint.parent_path();
     }
   }
 #ifdef _WIN32
-  if (!base.empty()) add((base / "libsndfile_x64.dll").string());
+  if (!base.empty()) add(path_util::PathUtf8(base / "libsndfile_x64.dll"));
   add("libsndfile_x64.dll");
 #elif defined(__APPLE__)
   if (!base.empty()) {
-    add((base / "libsndfile.1.dylib").string());
-    add((base / "libsndfile.dylib").string());
-    add((base / ".." / "Frameworks" / "libsndfile.1.dylib").lexically_normal().string());
-    add((base / ".." / "Frameworks" / "libsndfile.dylib").lexically_normal().string());
+    add(path_util::PathUtf8(base / "libsndfile.1.dylib"));
+    add(path_util::PathUtf8(base / "libsndfile.dylib"));
+    add(path_util::PathUtf8((base / ".." / "Frameworks" / "libsndfile.1.dylib").lexically_normal()));
+    add(path_util::PathUtf8((base / ".." / "Frameworks" / "libsndfile.dylib").lexically_normal()));
   }
   add("/opt/homebrew/opt/libsndfile/lib/libsndfile.1.dylib");
   add("/usr/local/opt/libsndfile/lib/libsndfile.1.dylib");
@@ -74,8 +76,8 @@ std::vector<std::string> SndfileCandidates(const fs::path& hint) {
   add("libsndfile.dylib");
 #else
   if (!base.empty()) {
-    add((base / "libsndfile.so.1").string());
-    add((base / "libsndfile.so").string());
+    add(path_util::PathUtf8(base / "libsndfile.so.1"));
+    add(path_util::PathUtf8(base / "libsndfile.so"));
   }
   add("libsndfile.so.1");
   add("libsndfile.so");

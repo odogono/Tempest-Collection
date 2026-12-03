@@ -2,19 +2,22 @@
 #include "steam_shortcut.h"
 
 #include "atomic_file.h"
+#include "path_util.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <system_error>
 
 namespace fs = std::filesystem;
 
 namespace steamsc {
 namespace {
+
+using path_util::Lower;
+using path_util::PathUtf8;
 
 bool IEquals(const std::string& a, const char* b) {
   const size_t n = std::strlen(b);
@@ -23,11 +26,6 @@ bool IEquals(const std::string& a, const char* b) {
     if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
   }
   return true;
-}
-
-std::string PathUtf8(const fs::path& p) {
-  const std::u8string u = p.u8string();
-  return std::string(u.begin(), u.end());
 }
 
 // ---- binary VDF (shortcuts.vdf): 0 = map, 1 = string, 2 = int32, 3 = float, 6 = colour, 7 = uint64, 10 = int64,
@@ -108,18 +106,6 @@ const Node* Child(const Node& n, const char* key) {
   return nullptr;
 }
 
-std::string ReadAll(const fs::path& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return "";
-  std::string s;
-  char buf[8192];
-  while (f) {
-    f.read(buf, sizeof buf);
-    if (f.gcount() > 0) s.append(buf, size_t(f.gcount()));
-  }
-  return s;
-}
-
 uint32_t Crc32(const std::string& s) {
   uint32_t c = 0xFFFFFFFFu;
   for (unsigned char b : s) {
@@ -127,11 +113,6 @@ uint32_t Crc32(const std::string& s) {
     for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
   }
   return ~c;
-}
-
-std::string Lower(std::string s) {
-  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-  return s;
 }
 
 // The file name at the end of a shortcut's Exe ("\"C:\\...\\TempestCollection.exe\"" or a POSIX path), lower case.
@@ -193,7 +174,7 @@ Shortcut Find(const std::vector<fs::path>& roots, const std::vector<std::string>
   Shortcut sc;
   sc.config = AccountConfig(roots);
   if (sc.config.empty()) return sc;
-  const std::string data = ReadAll(sc.config / "shortcuts.vdf");
+  const std::string data = path_util::ReadFile(sc.config / "shortcuts.vdf");
   std::vector<Node> top;
   size_t at = 0;
   if (data.empty() || !ParseMap(data, at, top)) return sc;
@@ -228,7 +209,7 @@ std::string Add(Shortcut& sc, const std::string& name, const fs::path& exe, cons
   if (sc.config.empty()) return "no Steam account found";
   const fs::path file = sc.config / "shortcuts.vdf";
   std::vector<Node> top;
-  const std::string data = ReadAll(file);
+  const std::string data = path_util::ReadFile(file);
   if (!data.empty()) {
     size_t at = 0;
     if (!ParseMap(data, at, top)) return "could not read Steam's shortcuts.vdf";

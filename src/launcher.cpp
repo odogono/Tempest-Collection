@@ -51,6 +51,7 @@
 #include "launcher_sound.h"
 #include "launcher_view.h"
 #include "menu.h"
+#include "path_util.h"
 #include "steam_shortcut.h"
 #include "settings.h"
 #include "t3k_compress.h"
@@ -134,21 +135,11 @@ struct Game {
   fs::path exe;         // a Steam game from elsewhere (OwnCopy): the launcher runs this program itself
 };
 
-std::string Lower(std::string s) {
-  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
-
-fs::path Utf8Path(const std::string& s) { return fs::path(reinterpret_cast<const char8_t*>(s.c_str())); }
-std::string PathUtf8(const fs::path& p) {
-  const std::u8string u = p.u8string();
-  return std::string(u.begin(), u.end());
-}
-
-// Parent folder of SDL_GetBasePath() (which ends with a trailing separator on both Windows and macOS).
-fs::path BaseParent(const fs::path& base) {
-  return base.filename().empty() ? base.parent_path().parent_path() : base.parent_path();
-}
+using path_util::BaseParent;
+using path_util::Lower;
+using path_util::PathUtf8;
+using path_util::ReadFile;
+using path_util::Utf8Path;
 
 fs::path SelfExePath(const char* argv0) {
 #ifdef _WIN32
@@ -175,18 +166,6 @@ fs::path SelfExePath(const char* argv0) {
   p = fs::weakly_canonical(Utf8Path(argv0 ? argv0 : ""), ec);
   return ec ? Utf8Path(argv0 ? argv0 : "") : p;
 #endif
-}
-
-std::string ReadFile(const fs::path& p) {
-  std::ifstream f(p, std::ios::binary);
-  if (!f) return "";
-  std::string s;
-  char buf[4096];
-  while (f) {
-    f.read(buf, sizeof buf);
-    if (f.gcount() > 0) s.append(buf, size_t(f.gcount()));
-  }
-  return s;
 }
 
 #ifdef _WIN32
@@ -693,10 +672,17 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path&
     const bool firmware = fs::exists(base / "system" / "vita3k" / "vs0") ||
                           fs::exists(base / "vita_firmware" / "PSVUPDAT.PUP");
     std::vector<std::string> help;
-    if (!game) help.push_back("Needs the TxK game folder (e.g. PCSB00494, with eboot.bin) or its .pkg in game/");
+#ifdef _WIN32
+    constexpr const char* kSep = "\\";
+#else
+    constexpr const char* kSep = "/";
+#endif
+    if (!game)
+      help.push_back(std::string("Needs the TxK game folder (e.g. PCSB00494, with eboot.bin) or its .pkg in game") +
+                     kSep);
     if (!firmware) {
       help.push_back(std::string(game ? "Needs" : "and") + " the Vita firmware PSVUPDAT.PUP + font PSP2UPDAT.PUP");
-      help.push_back("(both free from Sony's site) in vita_firmware/");
+      help.push_back(std::string("(both free from Sony's site) in vita_firmware") + kSep);
     }
     if (!help.empty()) help.push_back("    in " + base.string());
     return help;
@@ -943,7 +929,13 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]).rfind("--answers=", 0) == 0) answers_arg = argv[i] + 10;
     if (std::string(argv[i]).rfind("--prompt-shots=", 0) == 0) prompt_shots = argv[i] + 15;
     if (std::string(argv[i]).rfind("--userdata=", 0) == 0) userdata_arg = argv[i] + 11;
-    if (std::string(argv[i]).rfind("--winsize=", 0) == 0) std::sscanf(argv[i] + 10, "%dx%d", &win_w, &win_h);
+    if (std::string(argv[i]).rfind("--winsize=", 0) == 0) {
+      int pw = 0, ph = 0;
+      if (std::sscanf(argv[i] + 10, "%dx%d", &pw, &ph) == 2 && pw > 0 && ph > 0) {
+        win_w = pw;
+        win_h = ph;
+      }
+    }
     if (std::string(argv[i]) == "--menu") menu_test = 1;       // the settings menu open at start (tests)
     if (std::string(argv[i]) == "--menu=all") menu_test = 2;   // ... with every section open
     if (std::string(argv[i]).rfind("--more=", 0) == 0) more_test = std::atoi(argv[i] + 7);   // the list open, row N
