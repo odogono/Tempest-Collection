@@ -83,10 +83,17 @@ else()
   set(T81_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/third_party/mame-libretro/tempest_libretro.so")
 endif()
 set(T81_CORE_PATH "${T81_DEFAULT_CORE_PATH}" CACHE FILEPATH "Path to built MAME Tempest libretro core")
-add_custom_target(t81_runtime ALL
-  COMMAND ${CMAKE_COMMAND} -DSRC=${T81_CORE_PATH} -DDST=$<TARGET_FILE_DIR:t81>
-          -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
-  DEPENDS t81)
+if(WIN32)
+  # Preserve strict Windows build behavior so build.bat / package_collection.ps1 fail early if the DLL is missing.
+  add_custom_target(t81_runtime ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${T81_CORE_PATH}" "$<TARGET_FILE_DIR:t81>"
+    DEPENDS t81)
+else()
+  add_custom_target(t81_runtime ALL
+    COMMAND ${CMAKE_COMMAND} "-DSRC=${T81_CORE_PATH}" "-DDST=$<TARGET_FILE_DIR:t81>"
+            -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
+    DEPENDS t81)
+endif()
 
 if(BUILD_TESTING)
   add_executable(t81_persist_test tests/t81_persist_test.cpp src/atomic_file.cpp)

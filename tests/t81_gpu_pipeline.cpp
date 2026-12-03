@@ -116,21 +116,23 @@ int main() {
     SDL_Quit();
     return kSkipCode;
   }
+
+  // On a working desktop video driver, falling back away from SDL's GPU renderer or failing CRT init is a regression.
   SDL_Renderer* ren = crt::CreateRenderer(win);
-  if (!ren) {
-    std::fprintf(stderr, "t81_gpu_pipeline: SKIP (renderer unavailable: %s)\n", SDL_GetError());
-    SDL_DestroyWindow(win);
-    SDL_Quit();
-    return kSkipCode;
-  }
+  Require(ren != nullptr, "crt::CreateRenderer");
+  const char* renderer_name = SDL_GetRendererName(ren);
+  Require(renderer_name != nullptr && std::strcmp(renderer_name, "gpu") == 0,
+          "SDL GPU renderer required on desktop video driver (must not fall back)");
+  SDL_GPUDevice* gpu = SDL_GetGPURendererDevice(ren);
+  Require(gpu != nullptr, "SDL_GetGPURendererDevice");
+#ifdef __APPLE__
+  const char* gpu_driver = SDL_GetGPUDeviceDriver(gpu);
+  Require(gpu_driver != nullptr && std::strcmp(gpu_driver, "metal") == 0,
+          "SDL GPU device must be backed by Metal on macOS");
+#endif
   crt::SetModeDefault(0, 2);
-  if (!crt::Init(ren)) {
-    std::fprintf(stderr, "t81_gpu_pipeline: SKIP (CRT GPU renderer unavailable on %s)\n", SDL_GetRendererName(ren));
-    SDL_DestroyRenderer(ren);
-    SDL_DestroyWindow(win);
-    SDL_Quit();
-    return kSkipCode;
-  }
+  Require(crt::Init(ren), "crt::Init");
+  Require(crt::Available(), "crt::Available");
 
   int ww = 0, wh = 0;
   SDL_GetRenderOutputSize(ren, &ww, &wh);

@@ -174,7 +174,6 @@ inline std::string FindRomset(const std::string& given, const std::filesystem::p
   if (!env_override.empty() && std::filesystem::exists(env_override, ec)) return env_override;
   const std::filesystem::path base_dir = CleanDir(base);
   const std::filesystem::path parent = base_dir.parent_path();
-  const std::filesystem::path grandparent = parent.parent_path();
   const std::vector<std::filesystem::path> dirs = {
       base_dir,
       base_dir / "game",
@@ -184,8 +183,6 @@ inline std::string FindRomset(const std::string& given, const std::filesystem::p
       parent,
       parent / "game",
       parent / "roms" / "tempest",
-      grandparent,
-      grandparent / "roms" / "tempest",
   };
   for (const auto& d : dirs) {
     if (d.empty()) continue;
@@ -198,15 +195,18 @@ inline std::string FindRomset(const std::string& given, const std::filesystem::p
 inline std::filesystem::path ResolveSystemDir(const std::filesystem::path& base, const std::filesystem::path& udir,
                                               bool userdata_given) {
   std::error_code ec;
+#ifdef _WIN32
+  (void)userdata_given;
+  const std::filesystem::path candidate = CleanDir(base) / "system";
+  std::filesystem::create_directories(candidate, ec);
+  if (!ec && std::filesystem::is_directory(candidate, ec)) return candidate;
+#else
   if (!userdata_given) {
     const std::filesystem::path candidate = CleanDir(base) / "system";
     std::filesystem::create_directories(candidate, ec);
-#ifndef _WIN32
     if (!ec && ::access(candidate.c_str(), W_OK) == 0) return candidate;
-#else
-    if (!ec && std::filesystem::is_directory(candidate, ec)) return candidate;
-#endif
   }
+#endif
   const std::filesystem::path fallback = udir / "system";
   std::filesystem::create_directories(fallback, ec);
   return fallback;

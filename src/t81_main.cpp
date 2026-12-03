@@ -66,8 +66,13 @@ vsync = 1
 # Spinner (left stick / d-pad): how fast the claw goes round at full push.
 spinner_speed = 1.0
 # Mouse / trackpad spinner sensitivity (0 = off). Left click = fire, right click = Superzapper.
-mouse_speed = 1.0
-# Picture scaling to the window: smooth (bilinear) or sharp (nearest pixel). Only for MAME's picture.
+)"
+#ifdef __APPLE__
+"mouse_speed = 1.0\n"
+#else
+"mouse_speed = 0.0\n"
+#endif
+R"(# Picture scaling to the window: smooth (bilinear) or sharp (nearest pixel). Only for MAME's picture.
 picture_filter = smooth
 
 # --- Vectors ---
@@ -500,7 +505,12 @@ int main(int argc, char** argv) {
       }
     }
     menu_was_open = menu::IsOpen();
-    const double mouse_speed = std::clamp(settings::Num("mouse_speed", 1.0), 0.0, 4.0);
+#ifdef __APPLE__
+    constexpr double kDefaultMouseSpeed = 1.0;
+#else
+    constexpr double kDefaultMouseSpeed = 0.0;
+#endif
+    const double mouse_speed = std::clamp(settings::Num("mouse_speed", kDefaultMouseSpeed), 0.0, 4.0);
     const bool want_rel_mouse = !automated_shots && win_focused && !menu::IsOpen() && mouse_speed > 0.0;
     if (want_rel_mouse != rel_mouse_on) {
       SDL_SetWindowRelativeMouseMode(win, want_rel_mouse);

@@ -144,7 +144,7 @@ void TestPathResolution(const fs::path& tmp) {
   std::ofstream(local_core) << "stub";
   Require(t81_persist::ResolveCorePath("", macos_dir / "") == local_core.string(), "beside-binary core wins");
 
-  // FindRomset checks env override and roms/tempest/ fallback.
+  // FindRomset checks env override and roms/tempest/ fallback (and does NOT walk up to grandparent).
   const fs::path repo_dir = tmp / "repo";
   const fs::path build_dir = repo_dir / "build";
   const fs::path rom_file = repo_dir / "roms" / "tempest" / "tempest.zip";
@@ -155,12 +155,20 @@ void TestPathResolution(const fs::path& tmp) {
           "FindRomset finds parent/roms/tempest/tempest.zip");
   Require(t81_persist::FindRomset("", tmp, tmp, rom_file.string()) == rom_file.string(),
           "FindRomset honors T81_ROMSET");
+  const fs::path deep_dir = repo_dir / "a" / "b";
+  fs::create_directories(deep_dir);
+  const fs::path gp_rom = repo_dir / "tempest.zip";
+  std::ofstream(gp_rom) << "stub";
+  Require(t81_persist::FindRomset("", deep_dir / "", deep_dir).empty(),
+          "FindRomset does not search grandparent directory");
 
-  // ResolveSystemDir uses udir/system when --userdata was explicitly specified.
+  // ResolveSystemDir uses udir/system when --userdata was explicitly specified on non-Windows.
   const fs::path udir = tmp / "explicit_ud";
   fs::create_directories(udir);
+#ifndef _WIN32
   Require(t81_persist::ResolveSystemDir(macos_dir, udir, true) == udir / "system",
           "explicit userdata isolates system dir");
+#endif
 }
 
 void TestSpinnerMath() {
