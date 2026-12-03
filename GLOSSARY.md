@@ -51,3 +51,15 @@ _Avoid_: Vector buffer, raw primitives
 **MAME Save State**:
 A serialized MAME libretro snapshot for Tempest 1981 stored per game version and slot so switching between Tempest (rev 3) and Tempest Tubes keeps their saves separate.
 _Avoid_: Native state, save file
+
+**Prompt Patching**:
+TxK's live rewriting of in-game PlayStation button symbols and `SELECT` instructions into Xbox/PC button names, toggled against the game's original PlayStation prompts in the settings menu.
+_Avoid_: string patching, glyph hack
+
+**PSN Package**:
+A PlayStation Vita store-package distribution of TxK paired with its required licence key, as distinct from an already-unpacked title folder.
+_Avoid_: PKG ROM, Vita image
+
+**Vita Firmware**:
+The player-supplied PlayStation Vita system and optional font update packages required to boot TxK, never distributed with the collection.
+_Avoid_: Vita BIOS, system ROM
