@@ -115,21 +115,57 @@ if(BUILD_TESTING)
   set_tests_properties(t81_gpu_pipeline PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-# Remaining targets are gated on WIN32 until their macOS port issues (#6-#7) land.
-if(NOT WIN32)
-  return()
+# Tempest Collection launcher (tempest): picks a game and starts its program (t81, t2k, t3k, txk) or Steam.
+set(TEMPEST_LAUNCHER_SOURCES
+  src/launcher.cpp
+  src/launcher_view.cpp
+  src/pixfont.cpp
+  src/menu.cpp
+  src/controls.cpp
+  src/launcher_sound.cpp
+  src/steam_shortcut.cpp
+  src/atomic_file.cpp
+  src/settings.cpp
+  src/t3k_compress.cpp
+  src/t3k_runtime/stb_vorbis.c)
+if(WIN32)
+  list(APPEND TEMPEST_LAUNCHER_SOURCES res/t2k.rc)
 endif()
-# Tempest Collection launcher (tempest.exe): picks a game and starts its program (t2k.exe, t3k.exe) or Steam.
-add_executable(tempest WIN32 src/launcher.cpp src/launcher_view.cpp src/pixfont.cpp src/menu.cpp src/controls.cpp src/launcher_sound.cpp src/steam_shortcut.cpp src/settings.cpp src/t3k_compress.cpp src/t3k_runtime/stb_vorbis.c res/t2k.rc)
+add_executable(tempest ${TEMPEST_LAUNCHER_SOURCES})
 target_include_directories(tempest PRIVATE src/t3k_runtime)   # stb_vorbis.c (the compression's check)
-# libsndfile (LGPL) for the T3K disc compression's Vorbis encoder, loaded at run time: next to the launcher
-add_custom_command(TARGET tempest POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/libsndfile/libsndfile_x64.dll"
-          "${CMAKE_SOURCE_DIR}/third_party/libsndfile/COPYING" $<TARGET_FILE_DIR:tempest>)
 target_link_libraries(tempest PRIVATE SDL3::SDL3-static)
 target_compile_definitions(tempest PRIVATE _CRT_SECURE_NO_WARNINGS)
 if(WIN32)
+  set_target_properties(tempest PROPERTIES WIN32_EXECUTABLE TRUE)
   target_link_libraries(tempest PRIVATE winmm advapi32)
+  # libsndfile (LGPL) for the T3K disc compression's Vorbis encoder, loaded at run time: next to the launcher
+  add_custom_command(TARGET tempest POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/libsndfile/libsndfile_x64.dll"
+            "${CMAKE_SOURCE_DIR}/third_party/libsndfile/COPYING" $<TARGET_FILE_DIR:tempest>)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(tempest_steam_shortcut_test tests/tempest_steam_shortcut_test.cpp src/steam_shortcut.cpp src/atomic_file.cpp)
+  target_include_directories(tempest_steam_shortcut_test PRIVATE src)
+  target_compile_definitions(tempest_steam_shortcut_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME tempest_steam_shortcut COMMAND tempest_steam_shortcut_test)
+
+  add_executable(tempest_t3k_compress_test tests/tempest_t3k_compress_test.cpp src/t3k_compress.cpp src/t3k_runtime/stb_vorbis.c)
+  target_include_directories(tempest_t3k_compress_test PRIVATE src src/t3k_runtime)
+  target_compile_definitions(tempest_t3k_compress_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(tempest_t3k_compress_test PRIVATE SDL3::SDL3-static)
+  add_test(NAME tempest_t3k_compress COMMAND tempest_t3k_compress_test)
+  set_tests_properties(tempest_t3k_compress PROPERTIES SKIP_RETURN_CODE 77)
+
+  add_executable(tempest_launcher_smoke_test tests/tempest_launcher_smoke_test.cpp)
+  target_link_libraries(tempest_launcher_smoke_test PRIVATE SDL3::SDL3-static)
+  add_test(NAME tempest_launcher_smoke COMMAND tempest_launcher_smoke_test $<TARGET_FILE:tempest> "${CMAKE_SOURCE_DIR}")
+  set_tests_properties(tempest_launcher_smoke PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# Remaining targets are gated on WIN32 until their macOS port issue (#7) lands.
+if(NOT WIN32)
+  return()
 endif()
 
 # TxK (PS Vita): the Vita3K libretro core is a separate DLL (tools\build_vita3k.bat -> build_vita3k\bin\Release\),

@@ -1,8 +1,13 @@
 // steam_shortcut.cpp - see steam_shortcut.h.
 #include "steam_shortcut.h"
 
+#include "atomic_file.h"
+#include "path_util.h"
+
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <system_error>
 
@@ -10,6 +15,18 @@ namespace fs = std::filesystem;
 
 namespace steamsc {
 namespace {
+
+using path_util::Lower;
+using path_util::PathUtf8;
+
+bool IEquals(const std::string& a, const char* b) {
+  const size_t n = std::strlen(b);
+  if (a.size() != n) return false;
+  for (size_t i = 0; i < n; ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+  }
+  return true;
+}
 
 // ---- binary VDF (shortcuts.vdf): 0 = map, 1 = string, 2 = int32, 3 = float, 6 = colour, 7 = uint64, 10 = int64,
 // 8 = end of map ----
@@ -85,18 +102,8 @@ Node Map(const char* key) { Node n; n.type = 0; n.key = key; return n; }
 
 const Node* Child(const Node& n, const char* key) {
   for (const Node& k : n.kids)
-    if (_stricmp(k.key.c_str(), key) == 0) return &k;
+    if (IEquals(k.key, key)) return &k;
   return nullptr;
-}
-
-std::string ReadAll(const fs::path& p) {
-  std::string s;
-  if (FILE* f = _wfopen(p.c_str(), L"rb")) {
-    char buf[8192];
-    for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) s.append(buf, n);
-    std::fclose(f);
-  }
-  return s;
 }
 
 uint32_t Crc32(const std::string& s) {
@@ -108,14 +115,10 @@ uint32_t Crc32(const std::string& s) {
   return ~c;
 }
 
-std::string Lower(std::string s) {
-  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
-
-// The file name at the end of a shortcut's Exe ("\"C:\\...\\TempestCollection.exe\"" or a Linux path), lower case.
+// The file name at the end of a shortcut's Exe ("\"C:\\...\\TempestCollection.exe\"" or a POSIX path), lower case.
 std::string ExeName(std::string exe) {
   exe.erase(std::remove(exe.begin(), exe.end(), '"'), exe.end());
+  while (!exe.empty() && (exe.back() == '/' || exe.back() == '\\')) exe.pop_back();
   const size_t s = exe.find_last_of("/\\");
   return Lower(s == std::string::npos ? exe : exe.substr(s + 1));
 }
@@ -145,22 +148,46 @@ bool CopyFile(const fs::path& from, const fs::path& to) {
 
 }  // namespace
 
-Shortcut Find(const std::vector<fs::path>& roots, const std::wstring& exe_name) {
+fs::path ResolveTarget(const fs::path& self_exe, std::vector<std::string>* match_names) {
+  fs::path target = self_exe;
+  std::vector<std::string> names;
+  auto push_unique = [&](const std::string& n) {
+    if (!n.empty() && std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
+  };
+#ifdef __APPLE__
+  const fs::path macos_dir = self_exe.parent_path();
+  const fs::path contents_dir = macos_dir.parent_path();
+  const fs::path bundle_dir = contents_dir.parent_path();
+  if (IEquals(PathUtf8(macos_dir.filename()), "MacOS") &&
+      IEquals(PathUtf8(contents_dir.filename()), "Contents") &&
+      IEquals(PathUtf8(bundle_dir.extension()), ".app")) {
+    target = bundle_dir;
+    push_unique(PathUtf8(bundle_dir.filename()));
+  }
+#endif
+  push_unique(PathUtf8(self_exe.filename()));
+  if (match_names) *match_names = std::move(names);
+  return target;
+}
+
+Shortcut Find(const std::vector<fs::path>& roots, const std::vector<std::string>& exe_names) {
   Shortcut sc;
   sc.config = AccountConfig(roots);
   if (sc.config.empty()) return sc;
-  const std::string data = ReadAll(sc.config / "shortcuts.vdf");
+  const std::string data = path_util::ReadFile(sc.config / "shortcuts.vdf");
   std::vector<Node> top;
   size_t at = 0;
   if (data.empty() || !ParseMap(data, at, top)) return sc;
-  std::string want;
-  for (wchar_t c : exe_name) want += char(c);
-  want = Lower(want);
+  std::vector<std::string> wants;
+  wants.reserve(exe_names.size());
+  for (const std::string& n : exe_names) wants.push_back(Lower(n));
   for (const Node& root : top) {
     if (root.type != 0) continue;
     for (const Node& e : root.kids) {
       const Node* exe = Child(e, "Exe");
-      if (!exe || ExeName(exe->str) != want) continue;
+      if (!exe) continue;
+      const std::string got = ExeName(exe->str);
+      if (std::find(wants.begin(), wants.end(), got) == wants.end()) continue;
       sc.found = true;
       if (const Node* id = Child(e, "appid"); id && id->raw.size() == 4) {
         std::memcpy(&sc.appid, id->raw.data(), 4);
@@ -174,45 +201,50 @@ Shortcut Find(const std::vector<fs::path>& roots, const std::wstring& exe_name) 
   return sc;
 }
 
+Shortcut Find(const std::vector<fs::path>& roots, const std::string& exe_name) {
+  return Find(roots, std::vector<std::string>{exe_name});
+}
+
 std::string Add(Shortcut& sc, const std::string& name, const fs::path& exe, const fs::path& icon) {
   if (sc.config.empty()) return "no Steam account found";
   const fs::path file = sc.config / "shortcuts.vdf";
   std::vector<Node> top;
-  const std::string data = ReadAll(file);
+  const std::string data = path_util::ReadFile(file);
   if (!data.empty()) {
     size_t at = 0;
     if (!ParseMap(data, at, top)) return "could not read Steam's shortcuts.vdf";
   }
   Node* list = nullptr;
   for (Node& n : top)
-    if (n.type == 0 && _stricmp(n.key.c_str(), "shortcuts") == 0) list = &n;
+    if (n.type == 0 && IEquals(n.key, "shortcuts")) list = &n;
   if (!list) {
     top.push_back(Map("shortcuts"));
     list = &top.back();
   }
   int next = 0;   // entries are keyed "0", "1", ...
   for (const Node& e : list->kids) next = std::max(next, std::atoi(e.key.c_str()) + 1);
-  const std::string exe_q = "\"" + exe.string() + "\"";
-  const std::string dir_q = "\"" + exe.parent_path().string() + "\\\"";
+  const std::string exe_q = "\"" + PathUtf8(exe) + "\"";
+  std::string dir = PathUtf8(exe.parent_path());
+#ifdef _WIN32
+  if (dir.empty() || dir.back() != '\\') dir += '\\';
+#else
+  if (dir.empty() || dir.back() != '/') dir += '/';
+#endif
+  const std::string dir_q = "\"" + dir + "\"";
   const uint32_t appid = Crc32(exe_q + name) | 0x80000000u;
   Node e = Map(std::to_string(next).c_str());
-  // the fields and spelling current Steam writes itself (appname / exe lower case, StartDir with a trailing \)
+  // the fields and spelling current Steam writes itself (appname / exe lower case, StartDir with a trailing separator)
   e.kids = {Int("appid", appid), Str("appname", name), Str("exe", exe_q), Str("StartDir", dir_q),
-            Str("icon", icon.empty() ? "" : icon.string()), Str("ShortcutPath", ""), Str("LaunchOptions", ""),
+            Str("icon", icon.empty() ? "" : PathUtf8(icon)), Str("ShortcutPath", ""), Str("LaunchOptions", ""),
             Int("IsHidden", 0), Int("AllowDesktopConfig", 1), Int("AllowOverlay", 1), Int("OpenVR", 0),
             Int("Devkit", 0), Str("DevkitGameID", ""), Int("DevkitOverrideAppID", 0), Int("LastPlayTime", 0),
             Str("FlatpakAppID", ""), Str("sortas", ""), Map("tags")};
   list->kids.push_back(std::move(e));
   std::string out;
   WriteMap(out, top);
-  // keep the old file once, then write the new one
-  std::error_code ec;
-  if (fs::exists(file, ec)) fs::copy_file(file, fs::path(file).concat(".bak"), fs::copy_options::overwrite_existing, ec);
-  FILE* f = _wfopen(file.c_str(), L"wb");
-  if (!f) return "could not write Steam's shortcuts.vdf";
-  const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
-  std::fclose(f);
-  if (!ok) return "could not write Steam's shortcuts.vdf";
+  std::string write_err;
+  if (!atomic_file::WriteWithBackup(file, out.data(), out.size(), &write_err))
+    return "could not write Steam's shortcuts.vdf";
   sc.found = true;
   sc.appid = appid;
   return "";

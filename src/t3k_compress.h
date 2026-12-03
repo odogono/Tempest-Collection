@@ -24,9 +24,13 @@ struct Job {
   ~Job() { if (worker.joinable()) { cancel = true; worker.join(); } }
 };
 
-// Starts compressing iso into nuz (written as nuz + ".tmp", renamed when checked). sndfile_dll: libsndfile_x64.dll.
+// Starts compressing iso into nuz (written as nuz + ".tmp", renamed when checked).
+// sndfile_hint: explicit libsndfile shared library path, or the launcher's base directory to probe.
 void Start(Job* job, const std::filesystem::path& iso, const std::filesystem::path& nuz,
-           const std::filesystem::path& sndfile_dll);
+           const std::filesystem::path& sndfile_hint);
+
+// Resolves a loadable libsndfile shared library path (or bare dylib/so name), or empty if none is loadable.
+std::string FindSndfile(const std::filesystem::path& sndfile_hint);
 
 // Hard links to the file (1 = only this name: deleting it frees its space).
 int LinkCount(const std::filesystem::path& file);

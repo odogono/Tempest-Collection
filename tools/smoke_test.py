@@ -42,16 +42,24 @@ def lit(path, min_lit=0.01):
         pass
     except Exception:
         return None
-    # Pure-Python fallback for uncompressed 24/32-bit BMPs when Pillow is not installed.
+    # Pure-Python fallback for uncompressed 24/32-bit BMPs (BI_RGB and BI_BITFIELDS) when Pillow is not installed.
     try:
         import struct
         with open(path, 'rb') as f:
-            hdr = f.read(54)
+            hdr = f.read(70)
             if len(hdr) < 54 or hdr[:2] != b'BM':
                 return None
             off, _, w, h, _, bpp, comp = struct.unpack_from('<IIiiHHI', hdr, 10)
-            if comp != 0 or bpp not in (24, 32) or w <= 0 or h == 0:
+            if comp not in (0, 3) or bpp not in (24, 32) or w <= 0 or h == 0:
                 return None
+            if comp == 3 and (bpp != 32 or len(hdr) < 70):
+                return None
+            # Channel byte offsets inside each pixel (default BGR/BGRA for BI_RGB).
+            bi, gi, ri = 0, 1, 2
+            if comp == 3:
+                rm, gm, bm = struct.unpack_from('<III', hdr, 54)
+                shift = lambda m: (m & -m).bit_length() - 1 if m else 0
+                ri, gi, bi = shift(rm) // 8, shift(gm) // 8, shift(bm) // 8
             h = abs(h)
             stride = ((w * (bpp // 8) + 3) // 4) * 4
             f.seek(off)
@@ -63,8 +71,8 @@ def lit(path, min_lit=0.01):
         for y in range(h):
             row = raw[y * stride:y * stride + w * step]
             for i in range(0, w * step, step):
-                # BT.601 luma from BGR(A): (29*B + 150*G + 77*R) >> 8
-                if (row[i] * 29 + row[i + 1] * 150 + row[i + 2] * 77) >= 24 * 256:
+                # BT.601 luma: (29*B + 150*G + 77*R) >> 8
+                if (row[i + bi] * 29 + row[i + gi] * 150 + row[i + ri] * 77) >= 24 * 256:
                     lit_px += 1
         return lit_px / max(1, w * h)
     except Exception:
@@ -146,7 +154,7 @@ def main():
         headless.append(('txk title', [exe('txk'), '--headless', '--frames=1900', ud('txk'),
                          '--shot=1890:' + o('txk_title.bmp')], [o('txk_title.bmp')], []))
     if 'launcher' in want:
-        headless.append(('launcher', [exe('tempest'), '--shot=' + o('launcher.bmp')],
+        headless.append(('launcher', [exe('tempest'), ud('launcher'), '--winsize=960x540', '--shot=' + o('launcher.bmp')],
                          [o('launcher.bmp')], [], 300, 0.10))
 
     results = []

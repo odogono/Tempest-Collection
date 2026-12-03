@@ -1,15 +1,19 @@
 // t3k_compress.cpp - see t3k_compress.h. A port of tools/t3k_compress.py (the same steps and checks).
 #include "t3k_compress.h"
 
+#include "path_util.h"
+
+#include <SDL3/SDL.h>
+
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <type_traits>
 #include <vector>
-
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"   // (third_party/NuanceResurrection/src; compiled there as its own C file)
@@ -25,7 +29,7 @@ constexpr int kTracks = 19;
 constexpr int kRate = 32000;
 constexpr double kLevel = 0.2;             // libsndfile's Vorbis compression level (0 best .. 1): ~260 kbps here
 
-// ---- libsndfile, loaded at run time (only the calls we need) ----
+// ---- libsndfile, loaded at run time via SDL_LoadObject (only the calls we need) ----
 using sf_count_t = int64_t;
 struct SF_INFO { sf_count_t frames; int samplerate, channels, format, sections, seekable; };
 struct SF_VIRTUAL_IO {
@@ -36,19 +40,83 @@ struct SF_VIRTUAL_IO {
   sf_count_t (*tell)(void*);
 };
 constexpr int SFM_WRITE = 0x20, SF_FORMAT_OGG = 0x200000, SF_FORMAT_VORBIS = 0x0060, SFC_SET_COMPRESSION_LEVEL = 0x1301;
+
+std::vector<std::string> SndfileCandidates(const fs::path& hint) {
+  std::vector<std::string> out;
+  auto add = [&](const std::string& s) {
+    if (!s.empty() && std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
+  };
+  if (const char* env = std::getenv("T3KC_SNDFILE"); env && *env) {
+    add(env);
+    return out;   // explicit test/user override: do not fall back to system installs
+  }
+  std::error_code ec;
+  fs::path base;
+  if (!hint.empty()) {
+    if (fs::is_directory(hint, ec)) {
+      base = hint;
+    } else {
+      add(path_util::PathUtf8(hint));
+      base = hint.parent_path();
+    }
+  }
+#ifdef _WIN32
+  if (!base.empty()) add(path_util::PathUtf8(base / "libsndfile_x64.dll"));
+  add("libsndfile_x64.dll");
+#elif defined(__APPLE__)
+  if (!base.empty()) {
+    add(path_util::PathUtf8(base / "libsndfile.1.dylib"));
+    add(path_util::PathUtf8(base / "libsndfile.dylib"));
+    add(path_util::PathUtf8((base / ".." / "Frameworks" / "libsndfile.1.dylib").lexically_normal()));
+    add(path_util::PathUtf8((base / ".." / "Frameworks" / "libsndfile.dylib").lexically_normal()));
+  }
+  add("/opt/homebrew/opt/libsndfile/lib/libsndfile.1.dylib");
+  add("/usr/local/opt/libsndfile/lib/libsndfile.1.dylib");
+  add("libsndfile.1.dylib");
+  add("libsndfile.dylib");
+#else
+  if (!base.empty()) {
+    add(path_util::PathUtf8(base / "libsndfile.so.1"));
+    add(path_util::PathUtf8(base / "libsndfile.so"));
+  }
+  add("libsndfile.so.1");
+  add("libsndfile.so");
+#endif
+  return out;
+}
+
 struct Sndfile {
-  HMODULE dll = nullptr;
+  SDL_SharedObject* lib = nullptr;
+  std::string loaded_path;
   void* (*open_virtual)(SF_VIRTUAL_IO*, int, SF_INFO*, void*) = nullptr;
   int (*command)(void*, int, void*, int) = nullptr;
   sf_count_t (*writef_short)(void*, const short*, sf_count_t) = nullptr;
   int (*close)(void*) = nullptr;
   const char* (*strerror)(void*) = nullptr;
-  bool Load(const fs::path& p) {
-    dll = LoadLibraryW(p.wstring().c_str());
-    if (!dll) return false;
-    auto get = [&](auto& f, const char* n) { f = reinterpret_cast<std::remove_reference_t<decltype(f)>>(GetProcAddress(dll, n)); return f != nullptr; };
-    return get(open_virtual, "sf_open_virtual") && get(command, "sf_command") && get(writef_short, "sf_writef_short") &&
-           get(close, "sf_close") && get(strerror, "sf_strerror");
+  ~Sndfile() {
+    if (lib) SDL_UnloadObject(lib);
+  }
+  bool LoadOne(const std::string& path) {
+    SDL_SharedObject* h = SDL_LoadObject(path.c_str());
+    if (!h) return false;
+    auto get = [&](auto& f, const char* n) {
+      f = reinterpret_cast<std::remove_reference_t<decltype(f)>>(SDL_LoadFunction(h, n));
+      return f != nullptr;
+    };
+    if (get(open_virtual, "sf_open_virtual") && get(command, "sf_command") &&
+        get(writef_short, "sf_writef_short") && get(close, "sf_close") && get(strerror, "sf_strerror")) {
+      lib = h;
+      loaded_path = path;
+      return true;
+    }
+    SDL_UnloadObject(h);
+    return false;
+  }
+  bool Load(const fs::path& hint) {
+    for (const std::string& cand : SndfileCandidates(hint)) {
+      if (LoadOne(cand)) return true;
+    }
+    return false;
   }
 };
 
@@ -152,7 +220,15 @@ void Run(Job* job, fs::path iso, fs::path nuz, fs::path dll_path) {
   f.close();
 
   Sndfile sf;
-  if (!sf.Load(dll_path)) return Fail(job, "libsndfile_x64.dll missing next to the launcher");
+  if (!sf.Load(dll_path)) {
+#ifdef _WIN32
+    return Fail(job, "libsndfile_x64.dll missing next to the launcher");
+#elif defined(__APPLE__)
+    return Fail(job, "libsndfile not found (install via 'brew install libsndfile' or place libsndfile.1.dylib next to the launcher)");
+#else
+    return Fail(job, "libsndfile not found (install libsndfile or place libsndfile.so.1 next to the launcher)");
+#endif
+  }
 
   // encode: each track on the next free worker
   std::vector<std::vector<uint8_t>> ogg(kTracks);
@@ -277,18 +353,19 @@ void Run(Job* job, fs::path iso, fs::path nuz, fs::path dll_path) {
 
 }  // namespace
 
-void Start(Job* job, const fs::path& iso, const fs::path& nuz, const fs::path& sndfile_dll) {
-  job->worker = std::thread(Run, job, iso, nuz, sndfile_dll);
+void Start(Job* job, const fs::path& iso, const fs::path& nuz, const fs::path& sndfile_hint) {
+  job->worker = std::thread(Run, job, iso, nuz, sndfile_hint);
+}
+
+std::string FindSndfile(const fs::path& sndfile_hint) {
+  Sndfile sf;
+  return sf.Load(sndfile_hint) ? sf.loaded_path : std::string{};
 }
 
 int LinkCount(const fs::path& file) {
-  HANDLE h = CreateFileW(file.wstring().c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                         OPEN_EXISTING, 0, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return 1;
-  BY_HANDLE_FILE_INFORMATION info{};
-  const int n = GetFileInformationByHandle(h, &info) ? int(info.nNumberOfLinks) : 1;
-  CloseHandle(h);
-  return n;
+  std::error_code ec;
+  const std::uintmax_t n = fs::hard_link_count(file, ec);
+  return ec || n == 0 ? 1 : int(n);
 }
 
 }  // namespace t3kc
