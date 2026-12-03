@@ -63,3 +63,7 @@ _Avoid_: PKG ROM, Vita image
 **Vita Firmware**:
 The player-supplied PlayStation Vita system and optional font update packages required to boot TxK, never distributed with the collection.
 _Avoid_: Vita BIOS, system ROM
+
+**Compressed Disc**:
+A Tempest 3000 `.nuz` disc image derived from the player's `.iso` or `.mdf` disc where the 19 PCM music tracks are Ogg Vorbis streams while all other sectors remain bit-identical.
+_Avoid_: .nuz archive, compressed image, zipped ISO
