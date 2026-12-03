@@ -5,7 +5,7 @@
 - **Reference prototype branch:** `spike/txk-vulkan-prototype` (commit `816bdeb`, unmerged reference code)
 - **Architecture decision:** [ADR 0002: Offscreen Vulkan via direct MoltenVK and staging readback](adr/0002-txk-macos-vulkan-moltenvk-readback.md)
 - **Test environment:** Apple Silicon (`arm64`, Apple M5 GPU), macOS 27.2.1 (26B131), AppleClang 21.0.0.21000334, CMake + Ninja, no LunarG Vulkan SDK / no Homebrew `molten-vk` or `vulkan-loader` installed
-- **Test assets (local only, never committed):** USA unpacked title folder `PCSE00397`, system **Vita Firmware** `PSVUPDAT.PUP` (no `PSP2UPDAT.PUP` font package)
+- **Test assets (local only, never committed):** USA unpacked title folder `PCSE00397`, system **Vita Firmware** `PSVUPDAT.PUP` (no `PSP2UPDAT.PUP` font package). The EU title (`PCSB00494`) was **not** tested in this spike—rendering and JIT findings carry over, while **Prompt Patching** (Patch 0004) on `PCSB00494` must still be verified in #14.
 
 ---
 
@@ -104,81 +104,22 @@ Vita3K's arm64 Dynarmic backend (`external/dynarmic/externals/oaknut/include/oak
    - Setting `vita3k_memory_mapping=disabled` eliminated every single trap (`exc_count=0`, `writeprot_count=0`) while rendering cleanly. The production port should test extended gameplay with `vita3k_memory_mapping=disabled` and consider making it the macOS default in `txk_settings.txt`.
 2. **Duplicate Objective-C SDL3 class warnings:**
    - Both `txk` and `vita3k_libretro.dylib` statically embed SDL `release-3.4.16`, causing the Objective-C runtime to print `Class SDL3... is implemented in both txk and vita3k_libretro.dylib` on `dlopen`. Because both currently use identical SDL `3.4.16`, no crashes occurred in headless testing, but if either side later upgrades SDL independently this becomes an ABI hazard—and windowed Cocoa interaction should be tested explicitly in the production PR. Mitigation options for production: disable SDL's Cocoa video backend in the `vita3k_libretro` macOS build (if Vita3K doesn't require it for `BUILD_LIBRETRO=ON`) or keep both pinned to the same SDL3 tag.
-3. **Vita Firmware (`PSVUPDAT.PUP` vs `PSP2UPDAT.PUP`) & **PSN Package** handling:**
+3. **Vita Firmware (`PSVUPDAT.PUP` vs `PSP2UPDAT.PUP`) & PSN Package handling:**
    - `PlaceFirmware` in `src/txk_main.cpp` already uses portable `std::filesystem::create_hard_link` with `copy_file` fallback.
    - TxK (`PCSE00397`) boots and renders all title, HUD, and gameplay text cleanly with `PSVUPDAT.PUP` alone (no `PSP2UPDAT.PUP` font package needed for in-game rendering; `PSP2UPDAT.PUP` only affects Vita OS dialogs if ever shown).
    - Notice `txk_main.cpp` currently puts `system/` under `base / "system"` (`SDL_GetBasePath()`). Inside a read-only or signed `.app` bundle (`Contents/MacOS/`), writing `system/vita3k/` next to the executable will fail or invalidate the signature—Issue #8 / the packaging follow-up must resolve `system/` alongside writable `userdata/` (e.g., `~/Library/Application Support/TempestCollection/system`).
 4. **MoltenVK minor log noise:**
    - MoltenVK logs 3 benign startup warnings (`VK_ERROR_FEATURE_NOT_PRESENT: Metal does not support disabling primitive restart`) and `294 MB of GPU memory still allocated` at teardown (upstream Vita3K `context_destroy` ordering). Neither caused visible artifacts or crashes; teardown order should be double-checked in the production PR.
-5. **Untested interactive paths left for the production port:**
-   - Headless `--shot` / `--wav` / `--press` paths were verified; live windowed Cocoa `SDL_Renderer` presentation, fullscreen `F11`, macOS gamepad/keyboard/mouse-touch input (`SetTouch`), `txk_menu` UI (`--winshot` / `--menu`), and `.pkg` + zRIF **PSN Package** installation should be verified in the implementation PR.
+5. **Untested paths left for the production port (#14):**
+   - Only USA `PCSE00397` was tested; EU `PCSB00494` (especially **Prompt Patching** / Patch 0004) was not tested.
+   - Headless `--shot` / `--wav` / `--press` paths were verified; live windowed Cocoa `SDL_Renderer` presentation, fullscreen `F11`, macOS gamepad/keyboard/mouse-touch input (`SetTouch`), `txk_menu` UI (`--winshot` / `--menu`), and `.pkg` + zRIF **PSN Package** installation should be verified in #14.
 
 ---
 
-## 4. Drafts for GitHub (Awaiting Review Before Posting)
+## 4. Follow-ups
 
-### 4.1 Draft Comment for Issue #7
+The spike outcome and concrete follow-up work are tracked in GitHub (the issues are the source of truth):
 
-```markdown
-## Spike Outcome: **GO**
-
-Full findings and empirical measurements are documented in `docs/TXK-MACOS-SPIKE.md` and `docs/adr/0002-txk-macos-vulkan-moltenvk-readback.md` (with a working reference prototype on branch `spike/txk-vulkan-prototype`).
-
-### Summary of Acceptance Criteria
-- [x] **`vita3k-libretro` (`29ad0e79` + all 6 repo patches) compiles cleanly on macOS arm64**: Built `vita3k_libretro.dylib` (49 MB arm64, zero Homebrew runtime dependencies) with AppleClang 21 + Ninja Multi-Config (`FORCE_BUILD_OPENSSL_MAC=ON`, `VITA3K_FORCE_CUSTOM_BOOST=ON`, `BUILD_LIBRETRO=ON`, `CMAKE_POLICY_VERSION_MINIMUM=3.5`). Zero extra patches required; all 4 `llama_vita_*` exports and Patch 5 Vulkan point-sprite scaling verified live.
-- [x] **`RETRO_HW_CONTEXT_VULKAN` + MoltenVK host path prototyped**: Loads Vita3K's pinned `libMoltenVK.dylib` (v1.4.1) **directly** via `SDL_LoadObject` (no Khronos `libvulkan`, no `MoltenVK_icd.json`, no Vulkan SDK install required), negotiates a Vulkan 1.1 offscreen device (`VK_KHR_surface`, `VK_KHR_portability_enumeration`, `VK_KHR_portability_subset`), and reads `set_image` frames back through a staging buffer into `lr::Frame` (`XRGB8888`). Verified end-to-end against USA TxK (`PCSE00397`) + `PSVUPDAT.PUP` at 60.0 fps in both 1x (`960×544`) and 2x (`1920×1088`), with 48 kHz stereo audio, **Prompt Patching**, Patch 5 point sprites, and PSN player name working.
-- [x] **Apple Silicon JIT, signing & caveats identified**:
-  - Plain ad-hoc signing (`codesign --sign -`) works with no extra entitlements.
-  - Hardened runtime (`--options runtime`) requires `com.apple.security.cs.allow-jit` (verified: omitting it crashes `SIGTRAP` exit 133 at Dynarmic/oaknut `MAP_JIT` allocation), plus `com.apple.security.cs.disable-library-validation` when loading ad-hoc/differently-signed dylibs.
-  - Key macOS caveats documented: 16 KB host page write-protect trap storm with `vita3k_memory_mapping=double-buffer` (silenced cleanly with `vita3k_memory_mapping=disabled`), duplicate Objective-C SDL3 3.4.16 class warnings on `dlopen`, writable `system/vita3k/` path resolution inside `.app` bundles, and confirming `PSVUPDAT.PUP` alone suffices for TxK text rendering (`PSP2UPDAT.PUP` optional).
-- [x] **Go / No-Go & follow-up tickets**: **GO** — split into two follow-up implementation tickets:
-  1. Native macOS arm64 build & runtime for TxK (`txk`, `vita3k_libretro.dylib`, `lr_host` Vulkan/MoltenVK)
-  2. Integrate TxK, MoltenVK, writable `system/` path, and JIT entitlements into macOS launcher (#6) & `.app` bundle (#8)
-```
-
----
-
-### 4.2 Draft Follow-Up Ticket 1
-
-**Title:** `Native macOS arm64 build & runtime for TxK (txk, vita3k_libretro.dylib, lr_host Vulkan/MoltenVK)`  
-**Labels:** `ready-for-agent`  
-**Blocked by:** `#5` (closed), `#7`
-
-```markdown
-## What to build
-
-Implement the production macOS Apple Silicon port of TxK (`txk`), building on the findings and reference prototype from #7 (`docs/TXK-MACOS-SPIKE.md`, `docs/adr/0002-txk-macos-vulkan-moltenvk-readback.md`, branch `spike/txk-vulkan-prototype`):
-
-1. Add `tools/build_vita3k.sh` to build `vita3k_libretro.dylib` from `third_party/vita3k-libretro` (`29ad0e79` + 6 repo patches) using `Ninja Multi-Config`, AppleClang, static Boost (`VITA3K_FORCE_CUSTOM_BOOST=ON`), and static OpenSSL (`FORCE_BUILD_OPENSSL_MAC=ON`).
-2. Implement the macOS `RETRO_HW_CONTEXT_VULKAN` + direct `libMoltenVK.dylib` offscreen staging readback path in `src/lr_host.cpp` (with `queue_mutex`, clean resize/reset/unload lifecycle, and decoupled Vulkan headers so `t81` builds without `vita3k-libretro` cloned).
-3. Port `src/txk_main.cpp` and `CMakeLists.txt` to build `txk` on macOS arm64 (POSIX `setenv`, `.dylib` loading, `txk_runtime` copying `vita3k_libretro.dylib` and `libMoltenVK.dylib`), evaluating `vita3k_memory_mapping=disabled` as the macOS default to avoid Apple Silicon 16 KB page-size write-protect trap spam, and assessing whether `vita3k_libretro` can suppress duplicate Objective-C SDL3 class warnings.
-
-## Acceptance criteria
-
-- [ ] `bash tools/build_vita3k.sh` builds a self-contained arm64 `vita3k_libretro.dylib` (only macOS system frameworks in `otool -L`) and makes pinned `libMoltenVK.dylib` available.
-- [ ] `t81` and all existing `ctest` suites still build and pass when `third_party/vita3k-libretro` is absent.
-- [ ] `src/lr_host.cpp` implements `RETRO_HW_CONTEXT_VULKAN` via direct `libMoltenVK.dylib` loading (no Khronos loader or Vulkan SDK required) with offscreen staging readback into `lr::Frame` and clean `Reset()` / `Unload()` teardown.
-- [ ] `txk` compiles, links, and runs TxK (unpacked folder and `.pkg` + zRIF **PSN Package** path) on macOS arm64 at 1x and 2x internal resolution with working Vulkan/MoltenVK rendering (including Patch 5 point sprites), 48 kHz audio, **Prompt Patching**, PSN player name (`llama_vita_set_user_name`), windowed `SDL_Renderer` + settings menu (`--menu` / `--winshot`), and input/touch controls.
-- [ ] Apple Silicon `vita3k_memory_mapping` behavior (16 KB page-size trap spam vs gameplay stability) and duplicate ObjC SDL3 class behavior in windowed mode are verified and resolved/documented.
-```
-
----
-
-### 4.3 Draft Follow-Up Ticket 2
-
-**Title:** `Integrate TxK, MoltenVK, writable system/ path, and JIT entitlements into macOS launcher & .app bundle`  
-**Labels:** `ready-for-agent`  
-**Blocked by:** Follow-up Ticket 1, `#6`, `#8`
-
-```markdown
-## What to build
-
-Wire the native macOS `txk` executable and its runtime libraries (`vita3k_libretro.dylib`, `libMoltenVK.dylib`) into the macOS launcher (#6) and `TempestCollection.app` packaging script (#8), ensuring clean `.app` bundle behavior and Apple Silicon JIT code-signing compatibility.
-
-## Acceptance criteria
-
-- [ ] The macOS build and packaging script (#8) builds and bundles `txk`, `vita3k_libretro.dylib`, and `libMoltenVK.dylib` into `TempestCollection.app` (with clean `@executable_path`/`@rpath` install names and zero copyrighted game files, firmware, or user saves).
-- [ ] `txk` resolves its writable `system/vita3k/` directory (for unpacked core data, linked **Vita Firmware**, and shader/pipeline caches) outside the read-only `.app` bundle alongside `userdata/` (e.g. `~/Library/Application Support/TempestCollection/system`) while preserving portable `build/` runs.
-- [ ] The macOS launcher (#6) detects TxK (unpacked title folders such as `PCSB00494`/`PCSE00397` and **PSN Package** `.pkg` + licence files) and launches `txk` cleanly with `--from-launcher`.
-- [ ] Provide a `txk.entitlements` plist with `com.apple.security.cs.allow-jit` (and document `com.apple.security.cs.disable-library-validation` for ad-hoc hardened-runtime builds vs single-Team-ID Developer ID signing) and verify the bundled `txk` launches and runs under ad-hoc signing (and optionally `--options runtime`).
-```
+- **Spike Go/No-Go summary:** Issue #7 ([comment](https://github.com/odogono/Tempest-Collection/issues/7#issuecomment-7382611511))
+- **#14:** Native macOS arm64 build & runtime for TxK (`txk`, `vita3k_libretro.dylib`, `lr_host` Vulkan/MoltenVK)
+- **#15:** Integrate TxK, MoltenVK, writable `system/` path, and JIT entitlements into macOS launcher (#6) & `.app` bundle (#8)
