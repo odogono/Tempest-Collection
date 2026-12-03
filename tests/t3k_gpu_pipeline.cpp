@@ -183,19 +183,42 @@ int main() {
   require(gpu_shader::SupportsShaders(dev), "GPU device does not support expected platform shader format");
 
   // Initialize all 11 YCrCb Pipeline shaders and all 6 CRT+/CRT++/Remaster shaders.
+  // Note: t3k itself caps to CRT+ (0, 1); this test allows mode 2 to also verify CRT++ MSL shaders on Metal.
   require(t3knative::InitPipeline(ren), "t3knative::InitPipeline failed");
   crt::SetModeDefault(2, 2);
   require(crt::Init(ren), "crt::Init failed");
   require(crt::Available(), "crt::Available is false");
   require(crt::M7State() != nullptr, "crt::M7State is null");
+  require(crt::ScarState() != nullptr, "crt::ScarState is null");
 
   {
     SDL_Texture* scene = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 360, 240);
     require(scene != nullptr, "create scene render target");
+    SDL_Texture* output = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 360, 240);
+    require(output != nullptr, "create output render target");
     SDL_SetRenderTarget(ren, scene);
     SDL_SetRenderDrawColor(ren, 32, 96, 192, 255);
     SDL_RenderClear(ren);
     SDL_SetRenderTarget(ren, nullptr);
+
+    auto hasNonBlackPixels = [ren](SDL_Texture* target) -> bool {
+      SDL_SetRenderTarget(ren, target);
+      SDL_Surface* surf = SDL_RenderReadPixels(ren, nullptr);
+      SDL_SetRenderTarget(ren, nullptr);
+      if (!surf) return false;
+      bool lit = false;
+      for (int y = 0; y < surf->h && !lit; ++y) {
+        for (int x = 0; x < surf->w; ++x) {
+          uint8_t r = 0, g = 0, b = 0, a = 0;
+          if (SDL_ReadSurfacePixel(surf, x, y, &r, &g, &b, &a) && (r > 0 || g > 0 || b > 0)) {
+            lit = true;
+            break;
+          }
+        }
+      }
+      SDL_DestroySurface(surf);
+      return lit;
+    };
 
     const SDL_FRect dst{0, 0, 360, 240};
     const t3knative::Picture pic = BuildSyntheticPicture();
@@ -219,27 +242,51 @@ int main() {
     require(fb.width > 0 && fb.height > 0 && !fb.pixels.empty(), "CaptureFeedback produced empty image");
     require(nativeRen.RestoreFeedback(ren, fb, err), err.empty() ? "RestoreFeedback failed" : err.c_str());
 
-    // Exercise CRT+ (glow + crt)
+    // Exercise CRT+ (glow + crt) and verify non-black shader output
     settings::Set("crt", "1");
     crt::LoadSettings();
     require(crt::Mode() == 1, "expected CRT+ mode 1");
+    SDL_SetRenderTarget(ren, output);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
     crt::DrawPicture(ren, scene, dst, 360, 240);
+    require(hasNonBlackPixels(output), "CRT+ DrawPicture produced black output");
 
-    // Exercise CRT++ (psy_trail + psy_mix + glow + crt)
+    // Exercise CRT++ (psy_trail + psy_mix + glow + crt) and verify non-black shader output
     settings::Set("crt", "2");
     crt::LoadSettings();
     require(crt::Mode() == 2, "expected CRT++ mode 2");
+    SDL_SetRenderTarget(ren, output);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
     crt::DrawPicture(ren, scene, dst, 360, 240);
+    require(hasNonBlackPixels(output), "CRT++ DrawPicture produced black output");
 
-    // Exercise Remaster scar & m7 shaders
+    // Exercise Remaster scar & m7 shaders and verify shader uniform + output behavior
     const float corners[4][2] = {{0, 0}, {360, 0}, {0, 240}, {360, 240}};
     const crt::Melt melt{0.01f, 0.006f, 0.25f, 1, 0.02f, 0.0f, 0.04f};
+    SDL_SetRenderTarget(ren, output);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
+    crt::DrawScar(ren, scene, corners, 360, 240, 0.1f, &melt);
+    require(hasNonBlackPixels(output), "Remaster DrawScar (dim=0.1) produced black output");
+    SDL_SetRenderTarget(ren, output);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
     crt::DrawScar(ren, scene, corners, 360, 240, 0.9f, &melt);
+    require(!hasNonBlackPixels(output), "Remaster DrawScar (dim=0.9) should dim scene below threshold");
+
+    SDL_SetRenderTarget(ren, output);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
     require(SDL_SetGPURenderState(ren, crt::M7State()), "bind M7State");
     require(SDL_RenderTexture(ren, scene, nullptr, &dst), "draw with M7State");
     require(SDL_SetGPURenderState(ren, nullptr), "unbind M7State");
+    require(hasNonBlackPixels(output), "Remaster M7State produced black output");
 
+    SDL_SetRenderTarget(ren, nullptr);
     require(SDL_RenderPresent(ren), "SDL_RenderPresent failed");
+    SDL_DestroyTexture(output);
     SDL_DestroyTexture(scene);
   }
 

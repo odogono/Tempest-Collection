@@ -46,8 +46,13 @@ inline bool write_native_state(const std::filesystem::path& path,std::span<const
     if(!path.parent_path().empty()){std::filesystem::create_directories(path.parent_path(),ec);if(ec){error="Cannot create native state folder";return false;}}
     auto tmp=path;tmp+=".tmp";
 #ifdef _WIN32
-    {std::ofstream out(tmp,std::ios::binary|std::ios::trunc);if(!out){error="Cannot create native state";return false;}
-     out.write(reinterpret_cast<const char*>(header.bytes.data()),header.bytes.size());out.write(reinterpret_cast<const char*>(payload.data()),payload.size());out.flush();if(!out){error="Cannot write native state";return false;}}
+    {
+        bool created=false,written=false;
+        {std::ofstream out(tmp,std::ios::binary|std::ios::trunc);created=bool(out);
+         if(created){out.write(reinterpret_cast<const char*>(header.bytes.data()),header.bytes.size());out.write(reinterpret_cast<const char*>(payload.data()),payload.size());out.flush();written=bool(out);}}
+        if(!created){error="Cannot create native state";return false;}
+        if(!written){std::filesystem::remove(tmp,ec);error="Cannot write native state";return false;}
+    }
     if(!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){std::filesystem::remove(tmp,ec);error="Cannot replace native state";return false;}
 #else
     {
@@ -67,6 +72,11 @@ inline bool write_native_state(const std::filesystem::path& path,std::span<const
     }
     std::filesystem::rename(tmp,path,ec);
     if(ec){std::error_code rmEc;std::filesystem::remove(tmp,rmEc);error="Cannot replace native state";return false;}
+    {
+        const auto dir=path.parent_path().empty()?std::filesystem::path("."):path.parent_path();
+        int dfd=::open(dir.c_str(),O_RDONLY|O_DIRECTORY);
+        if(dfd>=0){::fsync(dfd);::close(dfd);}
+    }
 #endif
     error.clear();return true;
 }
