@@ -27,3 +27,15 @@ _Avoid_: Nuance T3K, emulated T3K
 **Native State**:
 A self-contained save-state archive for **Native T3K** capturing game memory, runtime services, and presentation feedback so a session resumes identically across saves and loads.
 _Avoid_: Emulator save state, checkpoint dump
+
+**Jaguar Save State**:
+A serialized Virtual Jaguar snapshot for Tempest 2000 stored per slot, intentionally decoupled from **Cartridge EEPROM** on load so loading an older slot does not roll back high scores or options.
+_Avoid_: Native state, save file
+
+**Cartridge EEPROM**:
+Tempest 2000's persistent non-volatile cartridge memory holding high scores, options, and key settings, kept live across **Jaguar Save State** loads.
+_Avoid_: Save RAM, SRAM, save file
+
+**Original Mode**:
+Tempest 2000's unenhanced presentation mode that disables **Remaster**, run-ahead, and corner HUD to show the unmodified emulator picture while keeping controller remapping and stick controls.
+_Avoid_: Native mode, raw mode
