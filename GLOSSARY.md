@@ -39,3 +39,15 @@ _Avoid_: Save RAM, SRAM, save file
 **Original Mode**:
 Tempest 2000's unenhanced presentation mode that disables **Remaster**, run-ahead, and corner HUD to show the unmodified emulator picture while keeping controller remapping and stick controls.
 _Avoid_: Native mode, raw mode
+
+**Vector Renderer**:
+Tempest 1981's custom high-resolution beam renderer that draws exported vector lines with additive glow, a hot core, and adaptive framing before optional **CRT+** or **CRT++** post-processing.
+_Avoid_: T81 Remaster, beam shader
+
+**Vector Line Export**:
+The per-frame list of normalized vector line segments, widths, and beam intensities handed from the patched MAME core to the **Vector Renderer**.
+_Avoid_: Vector buffer, raw primitives
+
+**MAME Save State**:
+A serialized MAME libretro snapshot for Tempest 1981 stored per game version and slot so switching between Tempest (rev 3) and Tempest Tubes keeps their saves separate.
+_Avoid_: Native state, save file
