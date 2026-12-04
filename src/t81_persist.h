@@ -19,14 +19,11 @@
 #endif
 
 #include "atomic_file.h"
+#include "path_util.h"
 
 namespace t81_persist {
 
-inline std::filesystem::path CleanDir(const std::filesystem::path& p) {
-  if (p.empty()) return p;
-  if (p.filename().empty() && p.has_parent_path()) return p.parent_path();
-  return p;
-}
+inline std::filesystem::path CleanDir(const std::filesystem::path& p) { return path_util::CleanDir(p); }
 
 inline const char* DefaultCoreFilename() {
 #if defined(__APPLE__)
@@ -152,19 +149,7 @@ inline bool VersionPresent(const std::string& tempest_zip, const std::string& se
 
 inline std::string ResolveCorePath(const std::string& given, const std::filesystem::path& base,
                                    const std::string& env_override = {}) {
-  if (!given.empty()) return given;
-  if (!env_override.empty()) return env_override;
-  const std::filesystem::path base_dir = CleanDir(base);
-  const char* core_name = DefaultCoreFilename();
-  std::error_code ec;
-  const std::filesystem::path beside = base_dir / core_name;
-  if (std::filesystem::exists(beside, ec)) return beside.string();
-#ifdef __APPLE__
-  // macOS .app bundles place dynamic libraries under Contents/Frameworks/.
-  const std::filesystem::path frameworks = base_dir.parent_path() / "Frameworks" / core_name;
-  if (std::filesystem::exists(frameworks, ec)) return frameworks.string();
-#endif
-  return beside.string();
+  return path_util::ResolveRuntimeLibrary(given, base, DefaultCoreFilename(), env_override);
 }
 
 inline std::string FindRomset(const std::string& given, const std::filesystem::path& base,
@@ -172,19 +157,7 @@ inline std::string FindRomset(const std::string& given, const std::filesystem::p
   if (!given.empty()) return given;
   std::error_code ec;
   if (!env_override.empty() && std::filesystem::exists(env_override, ec)) return env_override;
-  const std::filesystem::path base_dir = CleanDir(base);
-  const std::filesystem::path parent = base_dir.parent_path();
-  const std::vector<std::filesystem::path> dirs = {
-      base_dir,
-      base_dir / "game",
-      cwd,
-      cwd / "game",
-      cwd / "roms" / "tempest",
-      parent,
-      parent / "game",
-      parent / "roms" / "tempest",
-  };
-  for (const auto& d : dirs) {
+  for (const auto& d : path_util::GameSearchDirs(base, cwd, "tempest")) {
     if (d.empty()) continue;
     const auto p = d / "tempest.zip";
     if (std::filesystem::exists(p, ec)) return p.string();
@@ -194,22 +167,7 @@ inline std::string FindRomset(const std::string& given, const std::filesystem::p
 
 inline std::filesystem::path ResolveSystemDir(const std::filesystem::path& base, const std::filesystem::path& udir,
                                               bool userdata_given) {
-  std::error_code ec;
-#ifdef _WIN32
-  (void)userdata_given;
-  const std::filesystem::path candidate = CleanDir(base) / "system";
-  std::filesystem::create_directories(candidate, ec);
-  if (!ec && std::filesystem::is_directory(candidate, ec)) return candidate;
-#else
-  if (!userdata_given) {
-    const std::filesystem::path candidate = CleanDir(base) / "system";
-    std::filesystem::create_directories(candidate, ec);
-    if (!ec && ::access(candidate.c_str(), W_OK) == 0) return candidate;
-  }
-#endif
-  const std::filesystem::path fallback = udir / "system";
-  std::filesystem::create_directories(fallback, ec);
-  return fallback;
+  return path_util::ResolveSystemDir("", base, udir, userdata_given);
 }
 
 // Spinner accumulator combining gamepad stick / d-pad / arrow keys with real relative mouse / trackpad deltas.

@@ -169,7 +169,7 @@ def main():
         for name, cmd in menus:
             g = name.split()[0]
             pic = o(f'{g}_menu.bmp')
-            size = [] if g == 'txk' else ['--winsize=1280x800']
+            size = ['--winsize=1280x800']
             r = run(name, cmd + size + [ud(g + '_menu'), '--menu=all', '--winshot=40:' + pic], [pic], [], timeout=300)
             results.append(r)
             print(f'{"PASS" if r[1] else "FAIL"}  {r[0]:16s} {r[2]}', flush=True)
