@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -176,19 +177,24 @@ inline bool PlaceFirmware(const std::filesystem::path& vita_dir, const std::stri
   return PlaceFirmware(vita_dir, explicit_dir, path_util::ResolveAppPaths({}, base, cwd), env_override);
 }
 
-// Prompt Patching: rewrite Vita button symbols into Xbox names, fitting into `room` bytes; empty if it can't fit.
-inline std::string XboxGlyphs(const std::string& s, size_t room) {
+enum class PromptBtn { kNone, kCross, kCircle, kSquare, kTriangle, kSelect, kL, kR };
+using PromptNameFn = std::function<std::string(PromptBtn, bool title_font)>;
+
+// Prompt Patching: rewrite Vita button symbols using `name_fn`, fitting into `room` bytes; empty if it can't fit.
+inline std::string NameGlyphs(const std::string& s, size_t room, const PromptNameFn& name_fn) {
   std::string out;
   for (char ch : s) {
+    PromptBtn btn = PromptBtn::kNone;
     switch (static_cast<uint8_t>(ch)) {
-      case 0x82: out += 'Y'; break;
-      case 0x83: out += 'X'; break;
-      case 0x84: out += 'A'; break;
-      case 0x85: out += 'B'; break;
-      case 0x88: out += "LT"; break;
-      case 0x89: out += "RT"; break;
-      default: out += ch;
+      case 0x82: btn = PromptBtn::kTriangle; break;
+      case 0x83: btn = PromptBtn::kSquare; break;
+      case 0x84: btn = PromptBtn::kCross; break;
+      case 0x85: btn = PromptBtn::kCircle; break;
+      case 0x88: btn = PromptBtn::kL; break;
+      case 0x89: btn = PromptBtn::kR; break;
     }
+    const std::string name = btn != PromptBtn::kNone ? name_fn(btn, false) : "";
+    out += name.empty() ? std::string(1, ch) : name;
   }
   while (out.size() > room) {   // drop the last colour code (~9xxx)
     size_t at = std::string::npos;
@@ -205,15 +211,19 @@ using WriteFn = size_t (*)(uint32_t, const void*, size_t);
 using RangeFn = uint32_t (*)(uint32_t, uint32_t*);
 
 struct PromptPatchState {
-  struct ExactPatch { std::string from, to; bool done = false; };
+  struct ExactPatch {
+    const char* head;
+    const char* word;
+    const char* tail;
+    PromptBtn btn;
+    bool done = false;
+  };
   std::vector<ExactPatch> patches = {
-      {"_?PRESS ~7779SELECT_? FOR OPTIONS", "_?PRESS ~7779LB_? FOR OPTIONS"},
-      {"~9999PRESS SELECT TO CHANGE MODE", "~9999PRESS LB TO CHANGE MODE"},
-      {"~9909PRESS _1START ~9909TO RESUME OR _3SELECT ~9909TO QUIT",
-       "~9909PRESS _1START ~9909TO RESUME OR _3LB ~9909TO QUIT"},
+      {"_?PRESS ~7779", "SELECT", "_? FOR OPTIONS", PromptBtn::kSelect},
+      {"~9999PRESS ", "SELECT", " TO CHANGE MODE", PromptBtn::kSelect},
+      {"~9909PRESS _1START ~9909TO RESUME OR _3", "SELECT", " ~9909TO QUIT", PromptBtn::kSelect},
       // Level select, in the title font: '&' is its Cross symbol (elsewhere '&' is an ampersand, so only here).
-      {"_1DIRECTIONAL BUTTONS SELECT LEVEL   ~7779&  _1BUTTON STARTS",
-       "_1DIRECTIONAL BUTTONS SELECT LEVEL   ~7779A  _1BUTTON STARTS"},
+      {"_1DIRECTIONAL BUTTONS SELECT LEVEL   ~7779", "&", "  _1BUTTON STARTS", PromptBtn::kCross},
   };
   bool glyphs_done = false;
   int tries = 0;
@@ -235,8 +245,9 @@ struct PromptPatchState {
   }
 };
 
-// Scan guest memory ranges [0x81000000, 0x84000000) and apply Prompt Patching (returns count of newly patched texts).
-inline int ApplyPromptPatches(PromptPatchState& st, ReadFn rd, WriteFn wr, RangeFn next) {
+// Scan guest memory ranges [0x81000000, 0x84000000) and apply binding-aware Prompt Patching.
+inline int ApplyPromptPatches(PromptPatchState& st, ReadFn rd, WriteFn wr, RangeFn next, const PromptNameFn& name_fn,
+                              const char* mode_label = "Xbox") {
   if (!rd || !wr || !next) {
     st.tries = 30;
     std::fprintf(stderr, "prompts: the core can't write guest memory\n");
@@ -255,17 +266,25 @@ inline int ApplyPromptPatches(PromptPatchState& st, ReadFn rd, WriteFn wr, Range
     bool found_here = false;
     for (auto& p : st.patches) {
       if (p.done) continue;
-      const std::string want = std::string(1, '\0') + p.from + '\0';   // whole string: terminator before and after
+      const std::string from = std::string(p.head) + p.word + p.tail;
+      const std::string want = std::string(1, '\0') + from + '\0';   // whole string: terminator before and after
       auto it = std::search(buf.begin(), buf.end(), want.begin(), want.end(), eq);
       if (it == buf.end()) continue;
-      const uint32_t addr = at + uint32_t(it - buf.begin()) + 1;
-      std::string out = p.to;
-      out.resize(p.from.size(), '\0');
-      st.originals.push_back({addr, p.from});
-      p.done = wr(addr, out.data(), out.size()) == out.size();
-      if (p.done) ++total_written;
       found_here = true;
-      std::fprintf(stderr, "prompts: %s at %08X: %.40s\n", p.done ? "rewritten" : "write failed", addr, p.to.c_str());
+      p.done = true;
+      const uint32_t addr = at + uint32_t(it - buf.begin()) + 1;
+      const std::string name = name_fn(p.btn, true);
+      std::string out = std::string(p.head) + name + p.tail;
+      if (name.empty() || name == p.word) continue;   // (says it already)
+      if (out.size() > from.size()) {
+        std::fprintf(stderr, "prompts: no room for %s at %08X\n", name.c_str(), addr);
+        continue;
+      }
+      out.resize(from.size(), '\0');
+      st.originals.push_back({addr, from});
+      const bool ok = wr(addr, out.data(), out.size()) == out.size();
+      if (ok) ++total_written;
+      std::fprintf(stderr, "prompts: %s at %08X: %.48s\n", ok ? "rewritten" : "write failed", addr, out.c_str());
     }
     // The symbols: in the range that holds the game's texts (where the SELECT prompts are), once.
     if (st.glyphs_done || !found_here) continue;
@@ -284,8 +303,9 @@ inline int ApplyPromptPatches(PromptPatchState& st, ReadFn rd, WriteFn wr, Range
         if (!(u == '\n' || (u >= 0x20 && u < 0x7F) || (u >= 0x80 && u <= 0x89))) is_text = false;
       }
       if (!is_text) continue;
-      std::string out = XboxGlyphs(text, text.size());
+      std::string out = NameGlyphs(text, text.size(), name_fn);
       if (out.empty()) { std::fprintf(stderr, "prompts: no room in a text at %08zX\n", at + s); continue; }
+      if (out == text) continue;
       out.resize(text.size(), '\0');
       st.originals.push_back({at + uint32_t(s), text});
       if (wr(at + uint32_t(s), out.data(), out.size()) == out.size()) {
@@ -293,16 +313,17 @@ inline int ApplyPromptPatches(PromptPatchState& st, ReadFn rd, WriteFn wr, Range
         ++total_written;
       }
     }
-    std::fprintf(stderr, "prompts: button symbols named in %d texts\n", glyph_texts);
+    std::fprintf(stderr, "prompts: button symbols named in %d texts (%s)\n", glyph_texts, mode_label);
   }
   return total_written;
 }
 
-inline int RestorePromptOriginals(PromptPatchState& st, WriteFn wr) {
+inline int RestorePromptOriginals(PromptPatchState& st, WriteFn wr, const char* next_mode_label = "PlayStation") {
   int n = 0;
   for (const auto& [addr, bytes] : st.originals)
     if (wr && wr(addr, bytes.data(), bytes.size()) == bytes.size()) ++n;
-  std::fprintf(stderr, "prompts: %d of %zu texts put back (PlayStation prompts)\n", n, st.originals.size());
+  std::fprintf(stderr, "prompts: %d of %zu texts put back (%s prompts next)\n", n, st.originals.size(),
+               next_mode_label);
   st.originals.clear();
   return n;
 }

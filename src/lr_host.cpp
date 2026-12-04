@@ -669,7 +669,9 @@ void ReadbackVulkanFrame(unsigned w, unsigned h) {
     std::fprintf(stderr, "lr host: vkQueueSubmit failed (%d)\n", int(submit_res));
     return;
   }
+  const uint64_t t0 = SDL_GetTicksNS();
   const VkResult wait_res = g_vk.WaitForFences(g_vk.device, 1, &g_vk.fence, VK_TRUE, UINT64_MAX);
+  const uint64_t t1 = SDL_GetTicksNS();
   g_vk.ResetFences(g_vk.device, 1, &g_vk.fence);
   if (wait_res != VK_SUCCESS) {
     std::fprintf(stderr, "lr host: vkWaitForFences failed (%d)\n", int(wait_res));
@@ -700,6 +702,10 @@ void ReadbackVulkanFrame(unsigned w, unsigned h) {
       }
     }
   }
+  const uint64_t t2 = SDL_GetTicksNS();
+  g_perf.gpu_wait_ns += t1 - t0;
+  g_perf.copy_ns += t2 - t1;
+  g_perf.read_back = true;
   g_vk.sync_index = (g_vk.sync_index + 1) & 1u;
 }
 #endif  // __APPLE__ && LR_HOST_VULKAN
@@ -931,7 +937,6 @@ void VideoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     if (g_cpu_readback) ReadBackGL();
 #elif defined(__APPLE__) && defined(LR_HOST_VULKAN)
     ReadbackVulkanFrame(w, h);
-    g_perf.read_back = true;
 #endif
     return;
   }

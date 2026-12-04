@@ -319,26 +319,64 @@ uint32_t SimNextRange(uint32_t from, uint32_t* len) {
 }
 
 void TestPromptPatching() {
-  // XboxGlyphs: symbols, d-pad preservation, and ~9xxx colour-code dropping when LT/RT expand length.
+  using txk_persist::PromptBtn;
+  auto xbox_default = [](PromptBtn btn, bool) -> std::string {
+    switch (btn) {
+      case PromptBtn::kCross: return "A";
+      case PromptBtn::kCircle: return "B";
+      case PromptBtn::kSquare: return "X";
+      case PromptBtn::kTriangle: return "Y";
+      case PromptBtn::kSelect: return "LB";
+      case PromptBtn::kL: return "LT";
+      case PromptBtn::kR: return "RT";
+      default: return "";
+    }
+  };
+  auto ps_default = [](PromptBtn btn, bool title_font) -> std::string {
+    switch (btn) {
+      case PromptBtn::kCross: return title_font ? "&" : "\x84";
+      case PromptBtn::kCircle: return title_font ? "CIRCLE" : "\x85";
+      case PromptBtn::kSquare: return title_font ? "SQUARE" : "\x83";
+      case PromptBtn::kTriangle: return title_font ? "TRIANGLE" : "\x82";
+      case PromptBtn::kSelect: return "L1";
+      case PromptBtn::kL: return "L2";
+      case PromptBtn::kR: return "R2";
+      default: return "";
+    }
+  };
+  auto xbox_remapped = [](PromptBtn btn, bool) -> std::string {
+    switch (btn) {
+      case PromptBtn::kCross: return "X";
+      case PromptBtn::kCircle: return "B";
+      case PromptBtn::kSquare: return "A";
+      case PromptBtn::kTriangle: return "Y";
+      case PromptBtn::kSelect: return "RB";
+      case PromptBtn::kL: return "LT";
+      case PromptBtn::kR: return "RT";
+      default: return "";
+    }
+  };
+
+  // NameGlyphs: symbols, d-pad preservation, and ~9xxx colour-code dropping when LT/RT expand length.
   {
     const std::string in = std::string("Press ") + char(0x84) + " or " + char(0x85) + " or " + char(0x83) + " or " +
                            char(0x82) + " dpad " + char(0x80) + char(0x81) + " button";
-    const std::string out = txk_persist::XboxGlyphs(in, in.size());
+    const std::string out = txk_persist::NameGlyphs(in, in.size(), xbox_default);
     CHECK(out == std::string("Press A or B or X or Y dpad ") + char(0x80) + char(0x81) + " button");
   }
   {
     const std::string in = std::string("~9999Hold ") + char(0x88) + " and " + char(0x89) + " button";
-    const std::string out = txk_persist::XboxGlyphs(in, in.size());
+    const std::string out = txk_persist::NameGlyphs(in, in.size(), xbox_default);
     CHECK(out == "Hold LT and RT button");
     CHECK(out.size() <= in.size());
   }
   {
     // No colour code to drop when expanded -> cannot fit -> empty string.
     const std::string in = std::string("Hold ") + char(0x88) + " button";
-    CHECK(txk_persist::XboxGlyphs(in, in.size()).empty());
+    CHECK(txk_persist::NameGlyphs(in, in.size(), xbox_default).empty());
   }
 
-  // Full guest memory scan, rewrite, and PlayStation restore round-trip.
+  // Full guest memory scan, rewrite (Xbox, PlayStation, remapped), and restore round-trip.
   g_sim_mem.clear();
   auto append_str = [](const std::string& s) -> size_t {
     if (g_sim_mem.empty()) g_sim_mem.push_back(0);
@@ -357,7 +395,7 @@ void TestPromptPatching() {
   const std::vector<uint8_t> original_mem = g_sim_mem;
 
   txk_persist::PromptPatchState st;
-  const int patched = txk_persist::ApplyPromptPatches(st, SimRead, SimWrite, SimNextRange);
+  const int patched = txk_persist::ApplyPromptPatches(st, SimRead, SimWrite, SimNextRange, xbox_default, "Xbox");
   CHECK(patched == 5);
   CHECK(st.AllDone());
 
@@ -370,16 +408,27 @@ void TestPromptPatching() {
   // Non-"button" string remains untouched.
   CHECK(read_cstr(off_ignored) == std::string("Raw symbol ") + char(0x84) + " without key word");
 
-  // Restore PlayStation originals byte-for-byte.
-  const int restored = txk_persist::RestorePromptOriginals(st, SimWrite);
+  // Restore originals byte-for-byte, then re-patch in PlayStation mode (SELECT -> L1, L -> L2, Cross '&' / 0x84 kept).
+  const int restored = txk_persist::RestorePromptOriginals(st, SimWrite, "PlayStation");
   CHECK(restored == 5);
   CHECK(g_sim_mem == original_mem);
 
-  // Resetting epoch allows re-patching cleanly after a game restart.
   st.Reset(1);
   CHECK(!st.AllDone());
-  CHECK(txk_persist::ApplyPromptPatches(st, SimRead, SimWrite, SimNextRange) == 5);
-  CHECK(read_cstr(off_opt) == "_?PRESS ~7779LB_? FOR OPTIONS");
+  const int ps_patched = txk_persist::ApplyPromptPatches(st, SimRead, SimWrite, SimNextRange, ps_default, "PlayStation");
+  CHECK(ps_patched == 4);   // 3 SELECT->L1 + 1 glyph (0x88->L2); '&' already matches so untouched
+  CHECK(read_cstr(off_opt) == "_?PRESS ~7779L1_? FOR OPTIONS");
+  CHECK(read_cstr(off_level) == "_1DIRECTIONAL BUTTONS SELECT LEVEL   ~7779&  _1BUTTON STARTS");
+  CHECK(read_cstr(off_glyph) == std::string("Press ") + char(0x84) + " or L2 button");
+
+  // Restore and re-patch with remapped Xbox bindings (SELECT -> RB, Cross -> X).
+  CHECK(txk_persist::RestorePromptOriginals(st, SimWrite, "Xbox") == 4);
+  CHECK(g_sim_mem == original_mem);
+  st.Reset(2);
+  CHECK(txk_persist::ApplyPromptPatches(st, SimRead, SimWrite, SimNextRange, xbox_remapped, "Xbox") == 5);
+  CHECK(read_cstr(off_opt) == "_?PRESS ~7779RB_? FOR OPTIONS");
+  CHECK(read_cstr(off_level) == "_1DIRECTIONAL BUTTONS SELECT LEVEL   ~7779X  _1BUTTON STARTS");
+  CHECK(read_cstr(off_glyph) == "Press X or LT button");
 }
 
 }  // namespace

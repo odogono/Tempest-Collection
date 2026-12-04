@@ -110,8 +110,7 @@ vita3k_anisotropic_filtering = 16
 # Surface sync: enabled = off (standalone Vita3K's default; the core's is to copy every frame back to the Vita's
 # memory, which TxK does not need: at 4x it cost 6.5 ms a frame). disabled = copy, if a picture ever looks wrong.
 vita3k_disable_surface_sync = enabled
-# The "N shaders compiled" notice. OpenGL compiles the cached shaders again at every start (~0.2 s, and the graphics
-# driver keeps its own cache), so the notice showed each time: off.
+# The "N shaders compiled" startup overlay notice: off.
 vita3k_compile_overlay = disabled
 )";
 #ifdef __APPLE__
@@ -121,11 +120,14 @@ vita3k_compile_overlay = disabled
   s += kMacDefaultMemoryMapping;
   s += "\n";
 #endif
+#ifdef _WIN32
   s += R"(
 # How the picture reaches the window: direct = on the GPU (an OpenGL window sharing the emulator's context), copy =
 # read back through the CPU and uploaded again (slower, mostly at 3x / 4x; try it if the window stays black).
 present = direct
-
+)";
+#endif
+  s += R"(
 # Picture scaling to the window: smooth (bilinear) or sharp (nearest pixel).
 picture_filter = sharp
 )";
@@ -162,17 +164,38 @@ using txk_persist::WriteFn;
 // again from the next try.
 int g_restarts = 0;
 bool g_patch_now = false;   // PromptsChanged: try at the next frame, not the next 120th
-std::vector<std::pair<uint32_t, std::string>> g_prompt_originals;   // (guest address, the bytes before our write)
+txk_persist::PromptPatchState g_prompt_state;
 
 bool XboxPrompts() { return settings::Str("button_prompts", "xbox") != "playstation"; }
 
+void SetCoreEnv(const char* name, const char* value) {
+#ifdef _WIN32
+  SetEnvironmentVariableA(name, value);
+#else
+  setenv(name, value, 1);
+#endif
+}
+
+int MenuFnForPrompt(txk_persist::PromptBtn btn) {
+  switch (btn) {
+    case txk_persist::PromptBtn::kCross: return txk_menu::kCross;
+    case txk_persist::PromptBtn::kCircle: return txk_menu::kCircle;
+    case txk_persist::PromptBtn::kSquare: return txk_menu::kSquare;
+    case txk_persist::PromptBtn::kTriangle: return txk_menu::kTriangle;
+    case txk_persist::PromptBtn::kSelect: return txk_menu::kSelect;
+    case txk_persist::PromptBtn::kL: return txk_menu::kL;
+    case txk_persist::PromptBtn::kR: return txk_menu::kR;
+    default: return txk_menu::kNone;
+  }
+}
+
 // The prompt name of the pad button the Vita button fn is on (title font: no symbols but its Cross, '&'); "" if on none.
-std::string PromptName(int fn, bool title_font) {
+std::string PromptName(txk_persist::PromptBtn btn, bool title_font) {
   static const char* xbox[controls::kButtonCount] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "START", "LS", "RS"};
   static const char* ps[controls::kButtonCount] = {"\x84", "\x85", "\x83", "\x82", "L1", "R1", "L2", "R2", "START", "L3", "R3"};
   static const char* ps_title[controls::kButtonCount] = {"&", "CIRCLE", "SQUARE", "TRIANGLE", "L1", "R1", "L2", "R2",
                                                          "START", "L3", "R3"};
-  const int b = txk_menu::PadButtonFor(fn);
+  const int b = txk_menu::PadButtonFor(MenuFnForPrompt(btn));
   if (b < 0) return "";
   return XboxPrompts() ? xbox[b] : title_font ? ps_title[b] : ps[b];
 }
@@ -184,127 +207,21 @@ std::string PromptKey() {
   return k;
 }
 
-// A text with the menu font's button symbols named for the pad, fitted into `room` bytes; empty if it can't be.
-std::string NameGlyphs(const std::string& s, size_t room) {
-  std::string out;
-  for (char ch : s) {
-    int fn = txk_menu::kNone;
-    switch (static_cast<uint8_t>(ch)) {
-      case 0x82: fn = txk_menu::kTriangle; break;
-      case 0x83: fn = txk_menu::kSquare; break;
-      case 0x84: fn = txk_menu::kCross; break;
-      case 0x85: fn = txk_menu::kCircle; break;
-      case 0x88: fn = txk_menu::kL; break;
-      case 0x89: fn = txk_menu::kR; break;
-    }
-    const std::string name = fn != txk_menu::kNone ? PromptName(fn, false) : "";
-    out += name.empty() ? std::string(1, ch) : name;
-  }
-  while (out.size() > room) {   // drop the last colour code
-    size_t at = std::string::npos;
-    for (size_t i = out.size(); i-- > 0;)
-      if (out[i] == '~' && i + 5 <= out.size() && out[i + 1] == '9') { at = i; break; }
-    if (at == std::string::npos) return "";
-    out.erase(at, 5);
-  }
-  return out;
-}
-
 void PatchPrompts(int frame) {
-  // An exact text: head + the Vita button's name + tail; `word` is the game's own (SELECT, or the title font's '&').
-  struct Patch { const char* head; const char* word; const char* tail; int fn; bool done = false; };
-  static std::vector<Patch> patches = {
-      {"_?PRESS ~7779", "SELECT", "_? FOR OPTIONS", txk_menu::kSelect},
-      {"~9999PRESS ", "SELECT", " TO CHANGE MODE", txk_menu::kSelect},
-      {"~9909PRESS _1START ~9909TO RESUME OR _3", "SELECT", " ~9909TO QUIT", txk_menu::kSelect},
-      // Level select, in the title font: '&' is its Cross symbol (elsewhere '&' is an ampersand, so only here).
-      {"_1DIRECTIONAL BUTTONS SELECT LEVEL   ~7779", "&", "  _1BUTTON STARTS", txk_menu::kCross},
-  };
-  static bool glyphs_done = false;
-  static int tries = 0, epoch = 0;
-  if (epoch != g_restarts) {
-    epoch = g_restarts;
-    tries = 0;
-    glyphs_done = false;
-    for (auto& p : patches) p.done = false;
-    g_prompt_originals.clear();   // (a restart reloads the game's own texts)
-  }
-  if (tries >= 30 || (frame % 120 != 119 && !g_patch_now)) return;
+  if (g_prompt_state.epoch != g_restarts) g_prompt_state.Reset(g_restarts);
+  if (g_prompt_state.tries >= 30 || (frame % 120 != 119 && !g_patch_now)) return;
   g_patch_now = false;
-  bool all = glyphs_done;
-  for (auto& p : patches) all &= p.done;
-  if (all) return;
-  ++tries;
+  if (g_prompt_state.AllDone()) return;
   auto rd = reinterpret_cast<ReadFn>(lr::CoreProc("llama_vita_read"));
   auto wr = reinterpret_cast<WriteFn>(lr::CoreProc("llama_vita_write"));
   auto next = reinterpret_cast<RangeFn>(lr::CoreProc("llama_vita_next_range"));
-  if (!rd || !wr || !next) { tries = 30; std::fprintf(stderr, "prompts: the core can't write guest memory\n"); return; }
-  auto eq = [](uint8_t a, char b) { return a == static_cast<uint8_t>(b); };   // bytes (the symbols are >= 0x80)
-  // The game's own image is loaded at 0x81000000 and up; its data is a few MB at most.
-  std::vector<uint8_t> buf;
-  uint32_t len = 0;
-  int glyph_texts = 0;
-  for (uint32_t at = next(0x81000000u, &len); at && at < 0x84000000u; at = next(at + len, &len)) {
-    if (len > (64u << 20)) continue;
-    buf.resize(len);
-    rd(at, buf.data(), len);
-    bool found_here = false;
-    for (auto& p : patches) {
-      if (p.done) continue;
-      const std::string from = std::string(p.head) + p.word + p.tail;
-      const std::string want = std::string(1, '\0') + from + '\0';   // whole string: terminator before and after
-      auto it = std::search(buf.begin(), buf.end(), want.begin(), want.end(), eq);
-      if (it == buf.end()) continue;
-      found_here = true;
-      p.done = true;
-      const uint32_t addr = at + uint32_t(it - buf.begin()) + 1;
-      const std::string name = PromptName(p.fn, true);
-      std::string out = std::string(p.head) + name + p.tail;
-      if (name.empty() || name == p.word) continue;   // (says it already)
-      if (out.size() > from.size()) { std::fprintf(stderr, "prompts: no room for %s at %08X\n", name.c_str(), addr); continue; }
-      out.resize(from.size(), '\0');
-      g_prompt_originals.push_back({addr, from});
-      const bool ok = wr(addr, out.data(), out.size()) == out.size();
-      std::fprintf(stderr, "prompts: %s at %08X: %.48s\n", ok ? "rewritten" : "write failed", addr, out.c_str());
-    }
-    // The symbols: in the range that holds the game's texts (where the SELECT prompts are), once.
-    if (glyphs_done || !found_here) continue;
-    glyphs_done = true;
-    for (size_t i = 0; i < buf.size(); ++i) {
-      const uint8_t c = buf[i];
-      if (!(c == 0x82 || c == 0x83 || c == 0x84 || c == 0x85 || c == 0x88 || c == 0x89)) continue;
-      size_t s = i, e = i;
-      while (s > 0 && buf[s - 1]) --s;
-      while (e < buf.size() && buf[e]) ++e;
-      const std::string text(reinterpret_cast<const char*>(buf.data() + s), e - s);
-      i = e;   // next text
-      bool is_text = text.find("utton") != std::string::npos;   // "button" / "Button": a prompt, not other data
-      for (char ch : text) {
-        const uint8_t u = static_cast<uint8_t>(ch);
-        if (!(u == '\n' || (u >= 0x20 && u < 0x7F) || (u >= 0x80 && u <= 0x89))) is_text = false;
-      }
-      if (!is_text) continue;
-      std::string out = NameGlyphs(text, text.size());
-      if (out.empty()) { std::fprintf(stderr, "prompts: no room in a text at %08zX\n", at + s); continue; }
-      if (out == text) continue;
-      out.resize(text.size(), '\0');
-      g_prompt_originals.push_back({at + uint32_t(s), text});
-      if (wr(at + uint32_t(s), out.data(), out.size()) == out.size()) ++glyph_texts;
-    }
-    std::fprintf(stderr, "prompts: button symbols named in %d texts (%s)\n", glyph_texts,
-                 XboxPrompts() ? "Xbox" : "PlayStation");
-  }
+  txk_persist::ApplyPromptPatches(g_prompt_state, rd, wr, next, PromptName, XboxPrompts() ? "Xbox" : "PlayStation");
 }
 
 // The menu's "Button prompts" or a binding changed: the game's own texts back, rewritten again from the next try.
 void PromptsChanged() {
   auto wr = reinterpret_cast<WriteFn>(lr::CoreProc("llama_vita_write"));
-  int n = 0;
-  for (auto& [addr, bytes] : g_prompt_originals)
-    if (wr && wr(addr, bytes.data(), bytes.size()) == bytes.size()) ++n;
-  std::fprintf(stderr, "prompts: %d of %zu texts put back (%s prompts next)\n", n, g_prompt_originals.size(),
-               XboxPrompts() ? "Xbox" : "PlayStation");
-  g_prompt_originals.clear();
+  txk_persist::RestorePromptOriginals(g_prompt_state, wr, XboxPrompts() ? "Xbox" : "PlayStation");
   ++g_restarts;   // (resets PatchPrompts' state)
   g_patch_now = true;
 }
@@ -400,11 +317,7 @@ void SyncBoards(const fs::path& udir) {
     }
   }
   if (rename) settings::Save("high_score_name", name);
-#ifdef _WIN32
-  SetEnvironmentVariableA("VITA3K_NP_ONLINE", name.empty() ? "0" : "1");
-#else
-  setenv("VITA3K_NP_ONLINE", name.empty() ? "0" : "1", 1);
-#endif
+  SetCoreEnv("VITA3K_NP_ONLINE", name.empty() ? "0" : "1");
 }
 
 bool DumpGuest(const std::string& path) {
@@ -766,11 +679,7 @@ int main(int argc, char** argv) {
   for (auto& [k, v] : opts) lr::SetOption(k, v);
   // (read by the core's sceMsgDialogInit, our branch llamasoft-vita). The process environment, before the DLL loads:
   // the core has its own C runtime, which copies the environment when it starts (_putenv would only reach ours).
-#ifdef _WIN32
-  SetEnvironmentVariableA("VITA3K_AUTO_OK_DIALOG", settings::Str("auto_ok_dialog", "").c_str());
-#else
-  setenv("VITA3K_AUTO_OK_DIALOG", settings::Str("auto_ok_dialog", "").c_str(), 1);
-#endif
+  SetCoreEnv("VITA3K_AUTO_OK_DIALOG", settings::Str("auto_ok_dialog", "").c_str());
   SyncBoards(udir);   // (and VITA3K_NP_ONLINE: our branch's NP service state says ONLINE when signed in)
 
   std::string err;
