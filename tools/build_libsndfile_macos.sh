@@ -108,6 +108,9 @@ fetch_verified "libsndfile-${SNDFILE_VER}.tar.xz" "$SNDFILE_URL" "$SNDFILE_SHA25
 
 export MACOSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET"
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
+# Prevent pkg-config from picking up Homebrew .pc files / include paths during codec discovery.
+export PKG_CONFIG_LIBDIR=""
+export PKG_CONFIG_PATH=""
 CC_BIN="${CC:-$(xcrun --find clang)}"
 CXX_BIN="${CXX:-$(xcrun --find clang++)}"
 JOBS="$(sysctl -n hw.ncpu)"
@@ -186,6 +189,11 @@ cmake -S "$SRC_DIR/libsndfile-${SNDFILE_VER}" -B "$OUT/build-sndfile" \
   -DCMAKE_DISABLE_FIND_PACKAGE_ALSA=ON \
   -DCMAKE_DISABLE_FIND_PACKAGE_SQLite3=ON
 cmake --build "$OUT/build-sndfile" -j "$JOBS"
+if ! grep -q '^ENABLE_EXTERNAL_LIBS:BOOL=ON$' "$OUT/build-sndfile/CMakeCache.txt"; then
+  echo "error: libsndfile configured with ENABLE_EXTERNAL_LIBS=OFF (Ogg/Vorbis codecs missing)" >&2
+  exit 1
+fi
+rm -f "$STAGE_DIR/lib"/libsndfile.*
 cmake --install "$OUT/build-sndfile"
 
 BUILT_DYLIB="$(find "$STAGE_DIR/lib" -maxdepth 1 -name 'libsndfile.*.dylib' ! -type l | head -n 1)"
@@ -221,7 +229,8 @@ for sym in _sf_open _sf_open_virtual _sf_writef_short _sf_command _sf_close; do
 done
 
 python3 - "$FINAL_DYLIB" "$DEPLOY_TARGET" <<'PY'
-import re, subprocess, sys
+import ctypes, math, os, re, subprocess, sys, tempfile
+
 path, target = sys.argv[1], sys.argv[2]
 def parse_ver(s):
     p = [int(x) for x in s.split(".") if x.isdigit()]
@@ -234,5 +243,43 @@ if not m:
 minos = m.group(1)
 if parse_ver(minos) > parse_ver(target):
     raise SystemExit(f"error: {path} minos {minos} > MACOSX_DEPLOYMENT_TARGET {target}")
-print(f"OK: built self-contained {path} (arm64, minos {minos}, zero external dylib deps)")
+
+# Smoke-test Ogg Vorbis encoding (used by Tempest 3000 .nuz compression) so missing codecs fail at build time.
+class SF_INFO(ctypes.Structure):
+    _fields_ = [
+        ("frames", ctypes.c_int64), ("samplerate", ctypes.c_int), ("channels", ctypes.c_int),
+        ("format", ctypes.c_int), ("sections", ctypes.c_int), ("seekable", ctypes.c_int),
+    ]
+
+lib = ctypes.CDLL(path)
+lib.sf_open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(SF_INFO)]
+lib.sf_open.restype = ctypes.c_void_p
+lib.sf_writef_short.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int16), ctypes.c_int64]
+lib.sf_writef_short.restype = ctypes.c_int64
+lib.sf_close.argtypes = [ctypes.c_void_p]
+lib.sf_close.restype = ctypes.c_int
+
+fd, ogg_path = tempfile.mkstemp(suffix=".ogg")
+os.close(fd)
+try:
+    info = SF_INFO(0, 44100, 2, 0x200000 | 0x0060, 0, 0)  # SF_FORMAT_OGG | SF_FORMAT_VORBIS
+    sf = lib.sf_open(ogg_path.encode(), 0x20, ctypes.byref(info))  # SFM_WRITE
+    if not sf:
+        raise SystemExit(f"error: {path} failed to open Ogg Vorbis encoder (SF_FORMAT_OGG | SF_FORMAT_VORBIS)")
+    frames = 2205
+    buf = (ctypes.c_int16 * (frames * 2))()
+    for i in range(frames):
+        v = int(12000 * math.sin(2 * math.pi * 440.0 * i / 44100.0))
+        buf[2 * i] = v
+        buf[2 * i + 1] = v
+    written = lib.sf_writef_short(sf, buf, frames)
+    rc = lib.sf_close(sf)
+    data = open(ogg_path, "rb").read()
+    if written != frames or rc != 0 or data[:4] != b"OggS" or len(data) < 200:
+        raise SystemExit(f"error: {path} Ogg Vorbis encode smoke test failed (written={written}, rc={rc}, bytes={len(data)})")
+finally:
+    if os.path.exists(ogg_path):
+        os.remove(ogg_path)
+
+print(f"OK: built self-contained {path} (arm64, minos {minos}, zero external dylib deps, Ogg Vorbis encode verified)")
 PY

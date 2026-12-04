@@ -54,8 +54,8 @@ HARDENED_RUNTIME=0
 for arg in "$@"; do
   case "$arg" in
     --skip-build) SKIP_BUILD=1 ;;
-    --zip|--release) MAKE_ZIP=1 ;;
-    --dmg) MAKE_DMG=1 ;;
+    --zip|--release) MAKE_ZIP=1; STRICT_MINOS=1 ;;
+    --dmg) MAKE_DMG=1; STRICT_MINOS=1 ;;
     --no-libsndfile) NO_LIBSNDFILE=1 ;;
     --allow-missing-mame) ALLOW_MISSING_MAME=1 ;;
     --allow-missing-vita3k) ALLOW_MISSING_VITA3K=1 ;;
@@ -175,22 +175,31 @@ done
 
 # Locate libsndfile dylib (unless --no-libsndfile): prefer self-contained build_libsndfile/libsndfile.1.dylib over Homebrew.
 SNDFILE_SRC="${LIBSNDFILE_PATH:-}"
+SNDFILE_FROM_HOMEBREW=0
 if [ "$NO_LIBSNDFILE" = "0" ] && [ -z "$SNDFILE_SRC" ]; then
-  for cand in \
-    "$ROOT/build_libsndfile/libsndfile.1.dylib" \
-    /opt/homebrew/opt/libsndfile/lib/libsndfile.1.dylib \
-    /usr/local/opt/libsndfile/lib/libsndfile.1.dylib; do
-    if [ -f "$cand" ]; then
-      SNDFILE_SRC="$cand"
-      break
-    fi
-  done
-  if [ -z "$SNDFILE_SRC" ] && command -v brew >/dev/null 2>&1; then
-    BREW_PREFIX="$(brew --prefix libsndfile 2>/dev/null || true)"
-    if [ -n "$BREW_PREFIX" ] && [ -f "$BREW_PREFIX/lib/libsndfile.1.dylib" ]; then
-      SNDFILE_SRC="$BREW_PREFIX/lib/libsndfile.1.dylib"
+  if [ -f "$ROOT/build_libsndfile/libsndfile.1.dylib" ]; then
+    SNDFILE_SRC="$ROOT/build_libsndfile/libsndfile.1.dylib"
+  else
+    for cand in \
+      /opt/homebrew/opt/libsndfile/lib/libsndfile.1.dylib \
+      /usr/local/opt/libsndfile/lib/libsndfile.1.dylib; do
+      if [ -f "$cand" ]; then
+        SNDFILE_SRC="$cand"
+        SNDFILE_FROM_HOMEBREW=1
+        break
+      fi
+    done
+    if [ -z "$SNDFILE_SRC" ] && command -v brew >/dev/null 2>&1; then
+      BREW_PREFIX="$(brew --prefix libsndfile 2>/dev/null || true)"
+      if [ -n "$BREW_PREFIX" ] && [ -f "$BREW_PREFIX/lib/libsndfile.1.dylib" ]; then
+        SNDFILE_SRC="$BREW_PREFIX/lib/libsndfile.1.dylib"
+        SNDFILE_FROM_HOMEBREW=1
+      fi
     fi
   fi
+fi
+if [ "$SNDFILE_FROM_HOMEBREW" = "1" ]; then
+  echo "warning: build_libsndfile/libsndfile.1.dylib not found; falling back to host Homebrew $SNDFILE_SRC (run 'bash tools/build_libsndfile_macos.sh' for a self-contained macOS ${DEPLOY_TARGET} dylib)" >&2
 fi
 if [ "$NO_LIBSNDFILE" = "0" ] && { [ -z "$SNDFILE_SRC" ] || [ ! -f "$SNDFILE_SRC" ]; }; then
   echo "error: libsndfile.1.dylib not found (build with 'bash tools/build_libsndfile_macos.sh', install via 'brew install libsndfile', set LIBSNDFILE_PATH=..., or pass --no-libsndfile)" >&2
@@ -470,7 +479,18 @@ mkdir -p "$LIC_DIR/patches/mame-libretro" "$LIC_DIR/patches/vita3k-libretro"
 [ -f "$ROOT/src/t3k_runtime/THIRD-PARTY.txt" ] && cp "$ROOT/src/t3k_runtime/THIRD-PARTY.txt" "$LIC_DIR/Tempest 3000 native attribution.txt"
 [ -f "$ROOT/third_party/virtualjaguar/LICENSE" ] && cp "$ROOT/third_party/virtualjaguar/LICENSE" "$LIC_DIR/Virtual Jaguar (libretro) - LICENSE.txt"
 [ -f "$ROOT/third_party/SDL/LICENSE.txt" ] && cp "$ROOT/third_party/SDL/LICENSE.txt" "$LIC_DIR/SDL 3 - LICENSE.txt"
-[ -f "$ROOT/third_party/libsndfile/COPYING" ] && cp "$ROOT/third_party/libsndfile/COPYING" "$LIC_DIR/libsndfile - COPYING.txt"
+if [ "$NO_LIBSNDFILE" = "0" ]; then
+  if [ ! -f "$ROOT/third_party/libsndfile/COPYING" ]; then
+    echo "error: libsndfile LGPL-2.1 licence text not found: $ROOT/third_party/libsndfile/COPYING" >&2
+    exit 1
+  fi
+  cp "$ROOT/third_party/libsndfile/COPYING" "$LIC_DIR/libsndfile - COPYING.txt"
+  if [ ! -f "$ROOT/third_party/licences/Xiph-codecs-LICENSE.txt" ]; then
+    echo "error: Xiph codec BSD licence notices not found: $ROOT/third_party/licences/Xiph-codecs-LICENSE.txt" >&2
+    exit 1
+  fi
+  cp "$ROOT/third_party/licences/Xiph-codecs-LICENSE.txt" "$LIC_DIR/Xiph codecs (libogg, libvorbis, FLAC, Opus) - LICENSE.txt"
+fi
 if [ -n "$MAME_CORE" ]; then
   MAME_LIC=""
   for cand in "$MAME_SRC_DIR/COPYING" "$ROOT/third_party/licences/MAME-COPYING.txt"; do
@@ -481,6 +501,16 @@ if [ -n "$MAME_CORE" ]; then
     exit 1
   fi
   cp "$MAME_LIC" "$LIC_DIR/MAME (libretro) - COPYING.txt"
+  MAME_LEGAL_DIR=""
+  for cand in "$MAME_SRC_DIR/docs/legal" "$ROOT/third_party/licences/mame-legal"; do
+    if [ -f "$cand/GPL-2.0" ]; then MAME_LEGAL_DIR="$cand"; break; fi
+  done
+  if [ -z "$MAME_LEGAL_DIR" ]; then
+    echo "error: MAME docs/legal GPL-2.0 text not found (expected $MAME_SRC_DIR/docs/legal/GPL-2.0 or $ROOT/third_party/licences/mame-legal/GPL-2.0)" >&2
+    exit 1
+  fi
+  mkdir -p "$LIC_DIR/mame-legal"
+  cp "$MAME_LEGAL_DIR"/* "$LIC_DIR/mame-legal/"
 fi
 if [ -n "$VITA3K_CORE" ]; then
   VITA3K_LIC=""
@@ -519,9 +549,11 @@ Tempest Collection GitHub repository:
   src/                            the launcher and the game programs (t2k, t3k, t81, txk)
   third_party/virtualjaguar/      Virtual Jaguar (GPL-3), with our changes (LLAMASOFT-NOTES.txt)
   third_party/patches/            our changes to MAME and Vita3K (also in patches/ here), applied by tools/get_third_party.sh to:
-                                    MAME (libretro) https://github.com/libretro/mame at 5f5a0774
-                                    Vita3K (libretro) https://github.com/WizzardSK/vita3k-libretro at 29ad0e79 (GPL-2)
-  SDL 3.4.16, MoltenVK (Apache-2.0, loaded dynamically at runtime), and libsndfile (LGPL-2.1, loaded dynamically at runtime) are used unmodified.
+                                    MAME (libretro) https://github.com/libretro/mame at 5f5a0774 (GPL-2.0, full texts in mame-legal/)
+                                    Vita3K (libretro) https://github.com/WizzardSK/vita3k-libretro at 29ad0e79 (GPL-2.0)
+  SDL 3.4.16 (zlib) and MoltenVK (Apache-2.0, loaded dynamically at runtime) are used unmodified.
+  libsndfile 1.2.2 (LGPL-2.1, loaded dynamically at runtime) is built unmodified by tools/build_libsndfile_macos.sh
+  with statically linked Xiph BSD codecs (libogg 1.3.5, libvorbis 1.3.7, FLAC 1.4.3, Opus 1.5.2; notices included here).
 EOF
 
 cat > "$RES_DIR/README.txt" <<'EOF'
