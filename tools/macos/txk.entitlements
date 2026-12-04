@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Code-signing entitlements for the macOS arm64 TxK frontend (Contents/MacOS/txk).
+
+  - com.apple.security.cs.allow-jit: required under Hardened Runtime (codesign -o runtime /
+    Apple notarization) so Vita3K's Dynarmic/oaknut arm64 JIT can allocate MAP_JIT pages.
+    Missing this under Hardened Runtime terminates txk with SIGTRAP (exit 133).
+
+  - Library validation note (see docs/TXK-MACOS-SPIKE.md section 3.1):
+    * Single-Team-ID Developer ID signing: sign Contents/Frameworks/vita3k_libretro.dylib
+      and Contents/Frameworks/libMoltenVK.dylib with the same Developer ID identity as txk;
+      com.apple.security.cs.disable-library-validation is NOT needed.
+    * Ad-hoc Hardened Runtime testing (codesign -s - -o runtime): ad-hoc dylibs have no
+      Team ID, so macOS library validation rejects dlopen() unless
+      com.apple.security.cs.disable-library-validation is also granted (tools/package_macos.sh
+      adds it automatically when combining -hardened-runtime with ad-hoc signing).
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+</dict>
+</plist>

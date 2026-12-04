@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -97,13 +98,16 @@ inline std::filesystem::path MacAppSupportDir(const std::string& home_override =
 // Resolved runtime directories for both macOS .app bundles and portable build/ layouts (ADR 0004).
 struct AppPaths {
   bool is_bundle = false;
-  std::filesystem::path bundle_root;       // *.app when bundled, empty otherwise
-  std::filesystem::path exe_path;          // full executable path when known
-  std::filesystem::path exe_dir;           // Contents/MacOS/ when bundled, else build/
-  std::filesystem::path resources_dir;     // Contents/Resources/ when bundled, else build/
-  std::filesystem::path userdata_dir;      // Application Support/.../userdata when bundled, else <base>/userdata
-  std::filesystem::path default_game_dir;  // Application Support/.../game when bundled, else <base>/game
-  std::vector<std::filesystem::path> game_dirs;  // ordered folders searched for game files
+  std::filesystem::path bundle_root;           // *.app when bundled, empty otherwise
+  std::filesystem::path exe_path;              // full executable path when known
+  std::filesystem::path exe_dir;               // Contents/MacOS/ when bundled, else build/
+  std::filesystem::path resources_dir;         // Contents/Resources/ when bundled, else build/
+  std::filesystem::path userdata_dir;          // Application Support/.../userdata when bundled, else <base>/userdata
+  std::filesystem::path system_dir;            // Application Support/.../system when bundled, else <base>/system
+  std::filesystem::path default_game_dir;      // Application Support/.../game when bundled, else <base>/game
+  std::filesystem::path default_firmware_dir;  // Application Support/.../vita_firmware when bundled, else <base>/vita_firmware
+  std::vector<std::filesystem::path> game_dirs;      // ordered folders searched for game files
+  std::vector<std::filesystem::path> firmware_dirs;  // ordered folders searched for Vita Firmware (PSVUPDAT.PUP)
 };
 
 inline void PushUniqueDir(std::vector<std::filesystem::path>& out, const std::filesystem::path& p) {
@@ -170,19 +174,39 @@ inline AppPaths ResolveAppPaths(const std::filesystem::path& exe_path, const std
     const std::filesystem::path beside_bundle = r.bundle_root.parent_path();
     const std::filesystem::path data_root = !app_support.empty() ? app_support : beside_bundle;
     r.userdata_dir = data_root / "userdata";
+    r.system_dir = data_root / "system";
     r.default_game_dir = data_root / "game";
+    r.default_firmware_dir = data_root / "vita_firmware";
     // Portable <dir-containing-.app>/game first, then ~/Library/Application Support/TempestCollection/game.
     PushUniqueDir(r.game_dirs, beside_bundle / "game");
     PushUniqueDir(r.game_dirs, r.default_game_dir);
     if (IsUsableCwd(cwd)) PushUniqueDir(r.game_dirs, CleanDir(cwd) / "game");
+    // Portable <dir-containing-.app>/vita_firmware first, then ~/Library/Application Support/.../vita_firmware.
+    PushUniqueDir(r.firmware_dirs, beside_bundle / "vita_firmware");
+    PushUniqueDir(r.firmware_dirs, r.default_firmware_dir);
+    if (IsUsableCwd(cwd)) {
+      const std::filesystem::path c = CleanDir(cwd);
+      PushUniqueDir(r.firmware_dirs, c / "vita_firmware");
+      PushUniqueDir(r.firmware_dirs, c / "roms" / "vita_firmware");
+    }
   } else {
     const std::filesystem::path parent = r.resources_dir.parent_path();
     r.userdata_dir = r.resources_dir / "userdata";
+    r.system_dir = r.resources_dir / "system";
     r.default_game_dir = r.resources_dir / "game";
+    r.default_firmware_dir = r.resources_dir / "vita_firmware";
     PushUniqueDir(r.game_dirs, r.resources_dir);
     PushUniqueDir(r.game_dirs, r.resources_dir / "game");
     PushUniqueDir(r.game_dirs, parent);
     PushUniqueDir(r.game_dirs, parent / "game");
+    PushUniqueDir(r.firmware_dirs, r.resources_dir / "vita_firmware");
+    if (!cwd.empty()) {
+      const std::filesystem::path c = CleanDir(cwd);
+      PushUniqueDir(r.firmware_dirs, c / "vita_firmware");
+      PushUniqueDir(r.firmware_dirs, c / "roms" / "vita_firmware");
+    }
+    PushUniqueDir(r.firmware_dirs, parent / "vita_firmware");
+    PushUniqueDir(r.firmware_dirs, parent / "roms" / "vita_firmware");
   }
   return r;
 }
@@ -233,7 +257,8 @@ inline std::string ResolveRuntimeLibrary(const std::string& given, const std::fi
 }
 
 inline std::filesystem::path ResolveSystemDir(const std::string& explicit_dir, const std::filesystem::path& base,
-                                              const std::filesystem::path& udir, bool userdata_given) {
+                                              const std::filesystem::path& udir, bool userdata_given,
+                                              const std::filesystem::path& bundled_system_dir = {}) {
   std::error_code ec;
   if (!explicit_dir.empty()) {
     const std::filesystem::path abs = std::filesystem::absolute(explicit_dir, ec);
@@ -243,19 +268,37 @@ inline std::filesystem::path ResolveSystemDir(const std::string& explicit_dir, c
   }
 #ifdef _WIN32
   (void)userdata_given;
+  (void)bundled_system_dir;
   const std::filesystem::path candidate = CleanDir(base) / "system";
   std::filesystem::create_directories(candidate, ec);
   if (!ec && std::filesystem::is_directory(candidate, ec)) return candidate;
 #else
-  // Never create system/ inside a macOS .app bundle (Contents/Resources or Contents/MacOS).
-  if (!userdata_given && MacAppBundleRootFromDir(base).empty()) {
-    const std::filesystem::path candidate = CleanDir(base) / "system";
-    std::filesystem::create_directories(candidate, ec);
-    if (!ec && ::access(candidate.c_str(), W_OK) == 0) return candidate;
+  if (!userdata_given) {
+    // Never create system/ inside a macOS .app bundle (Contents/Resources or Contents/MacOS).
+    if (MacAppBundleRootFromDir(base).empty()) {
+      const std::filesystem::path candidate = CleanDir(base) / "system";
+      std::filesystem::create_directories(candidate, ec);
+      if (!ec && ::access(candidate.c_str(), W_OK) == 0) return candidate;
+    } else {
+      std::filesystem::path out = bundled_system_dir;
+      if (out.empty()) {
+        const std::filesystem::path clean_udir = CleanDir(udir);
+        out = (clean_udir.filename() == "userdata" && clean_udir.has_parent_path())
+                  ? clean_udir.parent_path() / "system"
+                  : clean_udir / "system";
+      }
+      std::filesystem::create_directories(out, ec);
+      if (!ec && ::access(out.c_str(), W_OK) == 0) return out;
+    }
   }
 #endif
   const std::filesystem::path fallback = udir / "system";
+  ec.clear();
   std::filesystem::create_directories(fallback, ec);
+#ifndef _WIN32
+  if (ec || ::access(fallback.c_str(), W_OK) != 0)
+    std::fprintf(stderr, "warning: system directory is not writable: %s\n", fallback.string().c_str());
+#endif
   return fallback;
 }
 

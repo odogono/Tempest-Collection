@@ -73,14 +73,21 @@ void TestBundledPaths() {
   CHECK(finder.exe_dir == bundle / "Contents" / "MacOS");
   CHECK(finder.resources_dir == bundle / "Contents" / "Resources");
   CHECK(finder.userdata_dir == app_support / "userdata");
+  CHECK(finder.system_dir == app_support / "system");
   CHECK(finder.default_game_dir == app_support / "game");
+  CHECK(finder.default_firmware_dir == app_support / "vita_firmware");
   CHECK(finder.game_dirs.size() == 2);
   if (finder.game_dirs.size() == 2) {
     CHECK(finder.game_dirs[0] == fs::path("/Applications/game"));
     CHECK(finder.game_dirs[1] == app_support / "game");
   }
+  CHECK(finder.firmware_dirs.size() == 2);
+  if (finder.firmware_dirs.size() == 2) {
+    CHECK(finder.firmware_dirs[0] == fs::path("/Applications/vita_firmware"));
+    CHECK(finder.firmware_dirs[1] == app_support / "vita_firmware");
+  }
 
-  // CLI launch from a non-root directory also probes cwd/game after portable + Application Support.
+  // CLI launch from a non-root directory also probes cwd/game and cwd/vita_firmware after portable + Application Support.
   const path_util::AppPaths cli = path_util::ResolveAppPaths(exe, base, "/tmp/work", fake_home);
   CHECK(cli.is_bundle);
   CHECK(cli.game_dirs.size() == 3);
@@ -88,6 +95,13 @@ void TestBundledPaths() {
     CHECK(cli.game_dirs[0] == fs::path("/Applications/game"));
     CHECK(cli.game_dirs[1] == app_support / "game");
     CHECK(cli.game_dirs[2] == fs::path("/tmp/work/game"));
+  }
+  CHECK(cli.firmware_dirs.size() == 4);
+  if (cli.firmware_dirs.size() == 4) {
+    CHECK(cli.firmware_dirs[0] == fs::path("/Applications/vita_firmware"));
+    CHECK(cli.firmware_dirs[1] == app_support / "vita_firmware");
+    CHECK(cli.firmware_dirs[2] == fs::path("/tmp/work/vita_firmware"));
+    CHECK(cli.firmware_dirs[3] == fs::path("/tmp/work/roms/vita_firmware"));
   }
 
   // GameSearchDirs inside a bundle keeps portable <parent-of-.app>/game first.
@@ -111,7 +125,9 @@ void TestPortableBuildPaths() {
   CHECK(dev.exe_dir == build);
   CHECK(dev.resources_dir == build);
   CHECK(dev.userdata_dir == build / "userdata");
+  CHECK(dev.system_dir == build / "system");
   CHECK(dev.default_game_dir == build / "game");
+  CHECK(dev.default_firmware_dir == build / "vita_firmware");
   CHECK(dev.game_dirs.size() == 4);
   if (dev.game_dirs.size() == 4) {
     CHECK(dev.game_dirs[0] == build);
@@ -144,14 +160,32 @@ void TestPortableBuildPaths() {
 void TestResolveSystemDirNeverMutatesBundle() {
   TempDir tmp("sysdir");
   const fs::path bundle_res = tmp.path / "TempestCollection.app" / "Contents" / "Resources";
-  const fs::path udir = tmp.path / "app_support" / "userdata";
+  const fs::path app_support = tmp.path / "app_support";
+  const fs::path udir = app_support / "userdata";
+  const fs::path custom_udir = tmp.path / "custom_ud";
   fs::create_directories(bundle_res);
   fs::create_directories(udir);
+  fs::create_directories(custom_udir);
 
 #ifndef _WIN32
-  const fs::path sys = path_util::ResolveSystemDir("", bundle_res / "", udir, false);
-  CHECK(sys == udir / "system");
+  // Default bundled launch places system/ as a sibling of userdata/ under Application Support (ADR 0004).
+  const fs::path sys = path_util::ResolveSystemDir("", bundle_res / "", udir, false, app_support / "system");
+  CHECK(sys == app_support / "system");
   CHECK(!fs::exists(bundle_res / "system"));
+
+  // Explicit --userdata= isolates system/ inside the caller's userdata directory.
+  const fs::path isolated = path_util::ResolveSystemDir("", bundle_res / "", custom_udir, true, app_support / "system");
+  CHECK(isolated == custom_udir / "system");
+  CHECK(!fs::exists(bundle_res / "system"));
+
+  // Unwritable bundled system_dir falls back cleanly to <udir>/system.
+  const fs::path ro_parent = tmp.path / "readonly_parent";
+  fs::create_directories(ro_parent);
+  fs::permissions(ro_parent, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+  const fs::path fallback_sys = path_util::ResolveSystemDir("", bundle_res / "", udir, false, ro_parent / "system");
+  fs::permissions(ro_parent, fs::perms::owner_all, fs::perm_options::replace);
+  CHECK(fallback_sys == udir / "system");
+  CHECK(!fs::exists(ro_parent / "system"));
 #endif
 }
 

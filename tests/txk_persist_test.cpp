@@ -226,12 +226,14 @@ void TestPathResolution() {
   CHECK(!txk_persist::IsTxkUnpackedDir(fake_other));
   CHECK(txk_persist::FindGame("", build_dir / "", unrelated_cwd, "") == eu_unpacked.string());
 
-  // Vitamin dump (sce_module/steroid.suprx) is skipped.
+  // Vitamin dump (sce_module/steroid.suprx) is skipped and flagged separately.
   const fs::path vitamin_dir = unrelated_cwd / "PCSE00397";
   WriteBytes(vitamin_dir / "eboot.bin", "ELF");
   WriteFakeParamSfo(vitamin_dir / "sce_sys" / "param.sfo", "PCSE00397");
   WriteBytes(vitamin_dir / "sce_module" / "steroid.suprx", "VITAMIN");
   CHECK(!txk_persist::IsTxkUnpackedDir(vitamin_dir));
+  CHECK(txk_persist::IsTxkVitaminDump(vitamin_dir));
+  CHECK(!txk_persist::IsTxkVitaminDump(eu_unpacked));
   CHECK(txk_persist::FindGame("", build_dir / "", unrelated_cwd, "") == eu_unpacked.string());
 
   const fs::path fw_src = repo / "roms" / "vita_firmware";
@@ -241,6 +243,50 @@ void TestPathResolution() {
   CHECK(txk_persist::PlaceFirmware(vita_dir, "", build_dir / "", repo, ""));
   CHECK(fs::exists(vita_dir / "firmware.pup"));
   CHECK(fs::exists(vita_dir / "font.pup"));
+
+  // Bundled macOS .app path resolution: system/ sibling in Application Support, portable game/ & vita_firmware/ priority.
+  const fs::path bundle_root = tmp.path / "portable" / "TempestCollection.app";
+  const fs::path bundle_exe = bundle_root / "Contents" / "MacOS" / "txk";
+  const fs::path bundle_res = bundle_root / "Contents" / "Resources";
+  const fs::path fake_home = tmp.path / "fake_home";
+  const fs::path app_support = fake_home / "Library" / "Application Support" / "TempestCollection";
+  fs::create_directories(bundle_exe.parent_path());
+  fs::create_directories(bundle_res);
+  const path_util::AppPaths bapp = path_util::ResolveAppPaths(bundle_exe, bundle_res / "", "/", fake_home.string());
+  CHECK(bapp.is_bundle);
+#ifndef _WIN32
+  CHECK(txk_persist::ResolveSystemDir("", bapp, bapp.userdata_dir, false) == app_support / "system");
+  CHECK(txk_persist::ResolveSystemDir("", bapp, udir, true) == udir / "system");
+  CHECK(!fs::exists(bundle_res / "system"));
+#endif
+
+  // Application Support game + vita_firmware discovery, overridden by portable beside-.app folders when present.
+  const fs::path as_game = app_support / "game" / "PCSE00397";
+  WriteBytes(as_game / "eboot.bin", "ELF");
+  WriteFakeParamSfo(as_game / "sce_sys" / "param.sfo", "PCSE00397");
+  CHECK(txk_persist::FindGame("", bapp, "/", "") == as_game.string());
+
+  const fs::path portable_game = tmp.path / "portable" / "game" / "PCSB00494";
+  WriteBytes(portable_game / "eboot.bin", "ELF");
+  WriteFakeParamSfo(portable_game / "sce_sys" / "param.sfo", "PCSB00494");
+  CHECK(txk_persist::FindGame("", bapp, "/", "") == portable_game.string());
+
+  const fs::path empty_vita = tmp.path / "empty_vita_sys";
+  CHECK(!txk_persist::HasVitaFirmware(empty_vita, bapp, ""));
+  WriteBytes(app_support / "vita_firmware" / "PSVUPDAT.PUP", "PUP_AS");
+  CHECK(txk_persist::FindFirmwareDir("", bapp, "") == app_support / "vita_firmware");
+  CHECK(txk_persist::HasVitaFirmware(empty_vita, bapp, ""));
+
+  WriteBytes(tmp.path / "portable" / "vita_firmware" / "PSVUPDAT.PUP", "PUP_PORTABLE");
+  CHECK(txk_persist::FindFirmwareDir("", bapp, "") == tmp.path / "portable" / "vita_firmware");
+
+  // Pre-installed system/vita3k/vs0 satisfies HasVitaFirmware even without vita_firmware/.
+  const fs::path installed_vita = tmp.path / "installed_vita";
+  fs::create_directories(installed_vita / "vs0");
+  const path_util::AppPaths empty_bapp =
+      path_util::ResolveAppPaths(bundle_exe, bundle_res / "", "/", (tmp.path / "other_home").string());
+  fs::remove_all(tmp.path / "portable" / "vita_firmware");
+  CHECK(txk_persist::HasVitaFirmware(installed_vita, empty_bapp, ""));
 }
 
 // Simulated guest memory at 0x81000000 for Prompt Patching unit test.
