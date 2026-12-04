@@ -52,6 +52,7 @@
 #include <string>
 #include <vector>
 
+#include "app_icon.h"
 #include "fullscreen_util.h"
 #include "launcher_sound.h"
 #include "launcher_util.h"
@@ -1190,6 +1191,8 @@ int main(int argc, char** argv) {
   const int init_w = win_w > 0 ? win_w : 1280;
   const int init_h = win_h > 0 ? win_h : 720;
   SDL_Window* win = SDL_CreateWindow("Tempest Collection", init_w, init_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  // Bundled TempestCollection.app already gets AppIcon.icns from Info.plist; set it for unbundled runs.
+  if (!app.is_bundle) app_icon::SetAppWindowIcon(win, app);
   SDL_Renderer* ren = win ? SDL_CreateRenderer(win, nullptr) : nullptr;
   if (!ren) {
     std::fprintf(stderr, "window: %s\n", SDL_GetError());

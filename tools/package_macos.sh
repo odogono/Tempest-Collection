@@ -300,9 +300,16 @@ if [ "$BUNDLE_TXK" = "1" ]; then
   chmod +x "$MACOS_DIR/txk"
 fi
 
-# 2. Generate AppIcon.icns from res/icon.png via sips + iconutil.
-if [ ! -f "$ROOT/res/icon.png" ]; then
-  echo "error: missing icon source $ROOT/res/icon.png" >&2
+# 2. Generate AppIcon.icns (and 512x512 runtime AppIcon.png) from native 1024x1024 res/icon_macos_1024.png via sips + iconutil.
+ICON_SRC="$ROOT/res/icon_macos_1024.png"
+if [ ! -f "$ICON_SRC" ]; then
+  echo "error: missing native macOS icon source $ICON_SRC (run 'python3 -I tools/make_icon.py')" >&2
+  exit 1
+fi
+ICON_W="$(sips -g pixelWidth "$ICON_SRC" 2>/dev/null | awk '/pixelWidth:/{print $2}')"
+ICON_H="$(sips -g pixelHeight "$ICON_SRC" 2>/dev/null | awk '/pixelHeight:/{print $2}')"
+if [ -z "$ICON_W" ] || [ -z "$ICON_H" ] || [ "$ICON_W" -lt 1024 ] || [ "$ICON_H" -lt 1024 ]; then
+  echo "error: macOS icon source $ICON_SRC must be at least 1024x1024 to avoid upscaling (got ${ICON_W:-?}x${ICON_H:-?})" >&2
   exit 1
 fi
 ICONSET="$STAGE_TMP/AppIcon.iconset"
@@ -320,9 +327,18 @@ for spec in \
   "1024:icon_512x512@2x.png"; do
   sz="${spec%%:*}"
   fname="${spec#*:}"
-  sips -z "$sz" "$sz" "$ROOT/res/icon.png" --out "$ICONSET/$fname" >/dev/null
+  if [ "$sz" = "1024" ] && [ "$ICON_W" = "1024" ] && [ "$ICON_H" = "1024" ]; then
+    cp "$ICON_SRC" "$ICONSET/$fname"
+  else
+    sips -z "$sz" "$sz" "$ICON_SRC" --out "$ICONSET/$fname" >/dev/null
+  fi
 done
 iconutil -c icns "$ICONSET" -o "$RES_DIR/AppIcon.icns"
+cp "$ICONSET/icon_512x512.png" "$RES_DIR/AppIcon.png"
+if [ ! -s "$RES_DIR/AppIcon.icns" ] || [ ! -s "$RES_DIR/AppIcon.png" ]; then
+  echo "error: failed to bundle AppIcon.icns and AppIcon.png into $RES_DIR" >&2
+  exit 1
+fi
 
 # 3. Copy MAME core, Vita3K core + arm64 MoltenVK, and recursively bundle + relocate libsndfile + transitive codec dylibs into Contents/Frameworks/.
 if [ -n "$MAME_CORE" ]; then

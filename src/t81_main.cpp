@@ -39,6 +39,7 @@
 #include <string>
 #include <vector>
 
+#include "app_icon.h"
 #include "controls.h"
 #include "fullscreen_util.h"
 #include "pads.h"
@@ -393,6 +394,7 @@ int main(int argc, char** argv) {
 
   SDL_Window* win = SDL_CreateWindow("Tempest", win_w > 0 ? win_w : 1080, win_h > 0 ? win_h : 1080,
                                      SDL_WINDOW_RESIZABLE | (win_w > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY));
+  app_icon::SetAppWindowIcon(win, app);
   // The GPU renderer (it runs the CRT shaders; crt.h falls back to SDL's default renderer)
   SDL_Renderer* ren = win ? crt::CreateRenderer(win) : nullptr;
   if (!ren) { std::fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
