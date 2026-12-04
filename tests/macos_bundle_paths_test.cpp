@@ -189,6 +189,50 @@ void TestResolveSystemDirNeverMutatesBundle() {
 #endif
 }
 
+void TestActiveFolderResolution() {
+  TempDir tmp("active_dirs");
+  const fs::path bundle = tmp.path / "TempestCollection.app";
+  const fs::path exe = bundle / "Contents" / "MacOS" / "TempestCollection";
+  const fs::path res = bundle / "Contents" / "Resources";
+  const std::string fake_home = (tmp.path / "home").string();
+  fs::create_directories(exe.parent_path());
+  fs::create_directories(res);
+
+  const path_util::AppPaths bundled = path_util::ResolveAppPaths(exe, res / "", "/", fake_home);
+  CHECK(bundled.is_bundle);
+
+  // Without portable folders beside .app, Active*Dir falls back to Application Support defaults.
+  CHECK(path_util::ActiveGameDir(bundled) == bundled.default_game_dir);
+  CHECK(path_util::ActiveFirmwareDir(bundled) == bundled.default_firmware_dir);
+
+  // A regular file named "game" beside .app is ignored (must be a directory).
+  {
+    std::ofstream f(tmp.path / "game");
+    f << "not a dir";
+  }
+  CHECK(path_util::ActiveGameDir(bundled) == bundled.default_game_dir);
+  fs::remove(tmp.path / "game");
+
+  // Existing portable game/ beside .app takes precedence while vita_firmware still uses Application Support.
+  const fs::path portable_game = tmp.path / "game";
+  fs::create_directories(portable_game);
+  CHECK(path_util::ActiveGameDir(bundled) == portable_game);
+  CHECK(path_util::ActiveFirmwareDir(bundled) == bundled.default_firmware_dir);
+
+  // Existing portable vita_firmware/ beside .app takes precedence too.
+  const fs::path portable_fw = tmp.path / "vita_firmware";
+  fs::create_directories(portable_fw);
+  CHECK(path_util::ActiveFirmwareDir(bundled) == portable_fw);
+
+  // Non-bundled build/ layout always uses default_game_dir / default_firmware_dir.
+  const fs::path build = tmp.path / "build";
+  fs::create_directories(build);
+  const path_util::AppPaths dev = path_util::ResolveAppPaths(build / "tempest", build / "", tmp.path, fake_home);
+  CHECK(!dev.is_bundle);
+  CHECK(path_util::ActiveGameDir(dev) == build / "game");
+  CHECK(path_util::ActiveFirmwareDir(dev) == build / "vita_firmware");
+}
+
 }  // namespace
 
 int main() {
@@ -196,6 +240,7 @@ int main() {
   TestBundledPaths();
   TestPortableBuildPaths();
   TestResolveSystemDirNeverMutatesBundle();
+  TestActiveFolderResolution();
   if (g_fails == 0) {
     std::printf("macos_bundle_paths_test: ALL PASSED\n");
     return 0;

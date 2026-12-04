@@ -59,6 +59,8 @@ SDL_Environment* CreateCleanChildEnv(const std::vector<std::pair<std::string, st
   SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_DRY_URL");
   SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_ROOT");
   SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_NOT_RUNNING");
+  SDL_UnsetEnvironmentVariable(child_env, "TXK_GAME");
+  SDL_UnsetEnvironmentVariable(child_env, "TXK_FIRMWARE");
   for (const auto& [k, v] : env) SDL_SetEnvironmentVariable(child_env, k.c_str(), v.c_str(), true);
   return child_env;
 }
@@ -231,6 +233,8 @@ int main(int argc, char** argv) {
   Check(dry_sg.exit_code == 0, "Windows-only Space Giraffe --press-start exits 0");
   Check(dry_sg.stderr_text.find("steam://") == std::string::npos, "Windows-only Space Giraffe does not invoke steam://");
   Check(dry_sg.stderr_text.find("would run") == std::string::npos, "Windows-only Space Giraffe does not spawn a process");
+  Check(dry_sg.stderr_text.find("would open folder") == std::string::npos,
+        "Windows-only Space Giraffe does not reveal a folder");
   Check(fs::exists(shot_sg) && ValidLitBmp(shot_sg), "Space Giraffe screen renders cleanly");
 
   // 3. Real child spawn (--autostart=0 -> t81 stub), argument forwarding, wait, and clean return
@@ -413,12 +417,82 @@ int main(int argc, char** argv) {
     }
   }
 
+  // 7. Folder reveal via direct A/Enter on missing-file entries and Settings --menu-action=open-*-dir (LAUNCHER_DRY_URL=1)
+  {
+    const fs::path stub_t3k = stage / "t3k";
+    WriteText(stub_t3k, "#!/bin/sh\nexit 0\n");
+    chmod(stub_t3k.c_str(), 0755);
+
+    const fs::path stub_txk = stage / "txk";
+    WriteText(stub_txk, "#!/bin/sh\nexit 0\n");
+    chmod(stub_txk.c_str(), 0755);
+
+    const fs::path ud_reveal = tmp.path / "ud_reveal";
+    const fs::path expected_game = stage / "game";
+    const fs::path expected_fw = stage / "vita_firmware";
+    auto logged_open_folder_matches = [&](const std::string& stderr_text, const fs::path& expected) {
+      const std::string prefix = "launcher: would open folder ";
+      const size_t pos = stderr_text.find(prefix);
+      if (pos == std::string::npos) return false;
+      const size_t start = pos + prefix.size();
+      const size_t end = stderr_text.find_first_of("\r\n", start);
+      const std::string got = stderr_text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+      std::error_code eq_ec;
+      return fs::equivalent(fs::path(got), expected, eq_ec) && !eq_ec;
+    };
+
+    // 7a. Direct A/Enter on missing-files T3K (--select=2) reveals active game folder.
+    const fs::path shot_t3k_reveal = tmp.path / "shot_t3k_reveal.bmp";
+    const RunResult t3k_reveal = RunProcess(
+        {staged_launcher.string(), "--userdata=" + ud_reveal.string(), "--winsize=640x360", "--select=2",
+         "--press-start", "--shot=" + shot_t3k_reveal.string()},
+        {{"LAUNCHER_DRY_URL", "1"}});
+    Check(t3k_reveal.exit_code == 0, "missing-files T3K --press-start exits 0");
+    Check(logged_open_folder_matches(t3k_reveal.stderr_text, expected_game),
+          "missing-files T3K reveals active game folder");
+    Check(fs::exists(shot_t3k_reveal) && ValidLitBmp(shot_t3k_reveal), "missing-files T3K reveal renders cleanly");
+
+    // 7b. Settings action open-game-dir reveals active game folder.
+    const fs::path shot_menu_game = tmp.path / "shot_menu_game.bmp";
+    const RunResult menu_game = RunProcess(
+        {staged_launcher.string(), "--userdata=" + ud_reveal.string(), "--winsize=640x360",
+         "--menu-action=open-game-dir", "--shot=" + shot_menu_game.string()},
+        {{"LAUNCHER_DRY_URL", "1"}});
+    Check(menu_game.exit_code == 0, "--menu-action=open-game-dir exits 0");
+    Check(logged_open_folder_matches(menu_game.stderr_text, expected_game),
+          "--menu-action=open-game-dir reveals active game folder");
+
+    // 7c. Settings action open-firmware-dir auto-creates and reveals active vita_firmware folder.
+    fs::remove_all(stage / "vita_firmware", ec);
+    const fs::path shot_menu_fw = tmp.path / "shot_menu_fw.bmp";
+    const RunResult menu_fw = RunProcess(
+        {staged_launcher.string(), "--userdata=" + ud_reveal.string(), "--winsize=640x360",
+         "--menu-action=open-firmware-dir", "--shot=" + shot_menu_fw.string()},
+        {{"LAUNCHER_DRY_URL", "1"}});
+    Check(menu_fw.exit_code == 0, "--menu-action=open-firmware-dir exits 0");
+    Check(fs::is_directory(stage / "vita_firmware", ec), "--menu-action=open-firmware-dir created vita_firmware dir");
+    Check(logged_open_folder_matches(menu_fw.stderr_text, expected_fw),
+          "--menu-action=open-firmware-dir reveals active vita_firmware folder");
+
+    // 7d. TxK with unpacked game present but Vita Firmware missing reveals active vita_firmware folder on A/Enter.
+    WriteText(stage / "game" / "PCSB00494" / "eboot.bin", "dummy");
+    WriteText(stage / "game" / "PCSB00494" / "sce_sys" / "param.sfo", "dummy");
+    const fs::path shot_txk_fw = tmp.path / "shot_txk_fw.bmp";
+    const RunResult txk_fw = RunProcess(
+        {staged_launcher.string(), "--userdata=" + ud_reveal.string(), "--winsize=640x360", "--select=4",
+         "--press-start", "--shot=" + shot_txk_fw.string()},
+        {{"LAUNCHER_DRY_URL", "1"}});
+    Check(txk_fw.exit_code == 0, "TxK missing-firmware --press-start exits 0");
+    Check(logged_open_folder_matches(txk_fw.stderr_text, expected_fw),
+          "TxK missing only Vita Firmware reveals active vita_firmware folder");
+  }
+
   if (g_failures != 0) {
     std::fprintf(stderr, "tempest_launcher_smoke_test: %d failure(s)\n", g_failures);
     return 1;
   }
   std::fprintf(stdout,
-               "tempest_launcher_smoke_test: passed (dry-run, Windows-only, child spawn, Steam shortcut, exit log hints, quit cleanup)\n");
+               "tempest_launcher_smoke_test: passed (dry-run, Windows-only, child spawn, Steam shortcut, exit log hints, quit cleanup, folder reveal)\n");
   return 0;
 #endif
 }

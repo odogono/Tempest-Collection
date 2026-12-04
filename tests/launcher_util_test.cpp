@@ -206,6 +206,160 @@ void TestIsExecutableFile() {
 }
 #endif
 
+void TestRevealTargetsAndOpenDirectory() {
+  const fs::path game_dir("/tmp/active/game");
+  const fs::path fw_dir("/tmp/active/vita_firmware");
+  const fs::path pkg_dir("/tmp/portable/game");
+  const fs::path vit_dir("/tmp/vitamin/game");
+
+  // TxK ready: no reveal target.
+  Expect(launcher_util::ResolveTxkRevealTarget(true, true, {}, {}, game_dir, fw_dir) ==
+             launcher_util::RevealTarget{launcher_util::RevealKind::None, {}},
+         "ready TxK has no reveal target");
+
+  // Missing game only -> active game dir.
+  Expect(launcher_util::ResolveTxkRevealTarget(false, true, {}, {}, game_dir, fw_dir) ==
+             launcher_util::RevealTarget{launcher_util::RevealKind::GameFolder, game_dir},
+         "TxK missing game reveals active game folder");
+
+  // Missing firmware only -> active firmware dir.
+  Expect(launcher_util::ResolveTxkRevealTarget(true, false, {}, {}, game_dir, fw_dir) ==
+             launcher_util::RevealTarget{launcher_util::RevealKind::FirmwareFolder, fw_dir},
+         "TxK missing Vita Firmware reveals active firmware folder");
+
+  // Missing both game and firmware -> guided step 1 reveals active game dir.
+  Expect(launcher_util::ResolveTxkRevealTarget(false, false, {}, {}, game_dir, fw_dir) ==
+             launcher_util::RevealTarget{launcher_util::RevealKind::GameFolder, game_dir},
+         "TxK missing both game and firmware reveals game folder first");
+
+  // PSN Package missing licence -> reveals package's own parent dir.
+  Expect(launcher_util::ResolveTxkRevealTarget(false, false, pkg_dir, {}, game_dir, fw_dir) ==
+             launcher_util::RevealTarget{launcher_util::RevealKind::GameFolder, pkg_dir},
+         "TxK licence needed reveals .pkg parent folder");
+
+  // Vitamin dump -> reveals dump's parent dir (or active_game_dir fallback if empty).
+  Expect(launcher_util::ResolveTxkRevealTarget(false, true, {}, vit_dir, game_dir, fw_dir) ==
+             launcher_util::RevealTarget{launcher_util::RevealKind::GameFolder, vit_dir},
+         "TxK Vitamin dump reveals dump parent folder");
+  Expect(launcher_util::ResolveTxkRevealTarget(false, true, {}, {}, game_dir, fw_dir) ==
+             launcher_util::RevealTarget{launcher_util::RevealKind::GameFolder, game_dir},
+         "TxK Vitamin dump with empty parent falls back to active game folder");
+
+  Expect(std::string(launcher_util::RevealActionHint(launcher_util::RevealKind::GameFolder)) == "OPEN GAME FOLDER",
+         "game folder reveal action hint");
+  Expect(std::string(launcher_util::RevealActionHint(launcher_util::RevealKind::FirmwareFolder)) ==
+             "OPEN FIRMWARE FOLDER",
+         "firmware folder reveal action hint");
+  Expect(std::string(launcher_util::RevealActionHint(launcher_util::RevealKind::None)).empty(),
+         "no reveal action hint for None");
+  Expect(!launcher_util::OpeningFolderMessage(launcher_util::RevealKind::GameFolder).empty(),
+         "opening game folder message is non-empty");
+  Expect(launcher_util::OpenFolderErrorMessage(launcher_util::RevealKind::FirmwareFolder, "denied") ==
+             "Could not open Vita firmware folder: denied",
+         "error message formats firmware folder failure");
+
+  // EnsureAndOpenDirectory creates missing directories before invoking callback.
+  std::error_code ec;
+  const fs::path tmp =
+      fs::temp_directory_path(ec) / ("tempest_launcher_util_open_" + std::to_string(SDL_GetTicksNS()));
+  fs::remove_all(tmp, ec);
+  fs::create_directories(tmp, ec);
+
+  {
+    const fs::path nested = tmp / "new_parent" / "game";
+    fs::path opened;
+    std::string err;
+    const bool ok = launcher_util::EnsureAndOpenDirectory(
+        nested,
+        [&](const fs::path& target, std::string*) {
+          opened = target;
+          return true;
+        },
+        &err);
+    Expect(ok, "EnsureAndOpenDirectory succeeds for missing nested dir");
+    Expect(fs::is_directory(nested, ec), "EnsureAndOpenDirectory created missing nested dir");
+    Expect(opened == nested, "EnsureAndOpenDirectory passed created dir to opener");
+  }
+
+  {
+    int calls = 0;
+    std::string err;
+    const bool ok = launcher_util::EnsureAndOpenDirectory(
+        fs::path{},
+        [&](const fs::path&, std::string*) {
+          ++calls;
+          return true;
+        },
+        &err);
+    Expect(!ok && calls == 0 && !err.empty(), "EnsureAndOpenDirectory rejects empty path without calling opener");
+  }
+
+  {
+    const fs::path regular_file = tmp / "not_a_dir";
+    {
+      std::ofstream f(regular_file);
+      f << "x";
+    }
+    int calls = 0;
+    std::string err;
+    const bool ok = launcher_util::EnsureAndOpenDirectory(
+        regular_file,
+        [&](const fs::path&, std::string*) {
+          ++calls;
+          return true;
+        },
+        &err);
+    Expect(!ok && calls == 0 && !err.empty(), "EnsureAndOpenDirectory rejects regular file without calling opener");
+  }
+
+  {
+    const fs::path ok_dir = tmp / "existing";
+    fs::create_directories(ok_dir, ec);
+    std::string err;
+    const bool ok = launcher_util::EnsureAndOpenDirectory(
+        ok_dir,
+        [](const fs::path&, std::string* open_err) {
+          if (open_err) *open_err = "spawn failed";
+          return false;
+        },
+        &err);
+    Expect(!ok && err == "spawn failed", "EnsureAndOpenDirectory propagates opener failure and message");
+  }
+
+  fs::remove_all(tmp, ec);
+}
+
+void TestFocusRescanGuardsAndStatusDiff() {
+  Expect(launcher_util::ShouldRescanOnFocusGain(false, false, false), "rescan allowed when launcher is idle");
+  Expect(!launcher_util::ShouldRescanOnFocusGain(true, false, false), "rescan skipped while child process is active");
+  Expect(!launcher_util::ShouldRescanOnFocusGain(false, true, false), "rescan skipped during T3K prompt or job");
+  Expect(!launcher_util::ShouldRescanOnFocusGain(false, false, true), "rescan skipped during launch warp");
+
+  const std::vector<launcher_util::GameStatusSnapshot> before = {
+      {"t81", "game files needed", false, launcher_util::RevealKind::GameFolder, "/g"},
+      {"txk", "game files needed", false, launcher_util::RevealKind::GameFolder, "/g"},
+  };
+  Expect(!launcher_util::GameStatusesChanged(before, before), "identical snapshots report no change");
+
+  // Dropping ROM makes t81 ready.
+  auto after_ready = before;
+  after_ready[0].status.clear();
+  after_ready[0].reveal_kind = launcher_util::RevealKind::None;
+  after_ready[0].reveal_dir.clear();
+  Expect(launcher_util::GameStatusesChanged(before, after_ready), "readiness transition reports change");
+
+  // Dropping TxK game while Vita Firmware is still missing keeps status string identical but changes reveal kind.
+  auto after_txk_step1 = before;
+  after_txk_step1[1].reveal_kind = launcher_util::RevealKind::FirmwareFolder;
+  after_txk_step1[1].reveal_dir = "/fw";
+  Expect(launcher_util::GameStatusesChanged(before, after_txk_step1),
+         "TxK step-1 transition (game -> firmware reveal) reports change");
+
+  // hide_missing unhiding a newly ready game changes entry list length.
+  std::vector<launcher_util::GameStatusSnapshot> shorter = {before[0]};
+  Expect(launcher_util::GameStatusesChanged(before, shorter), "changed visible entry count reports change");
+}
+
 }  // namespace
 
 int main() {
@@ -214,6 +368,8 @@ int main() {
 #ifndef _WIN32
   TestIsExecutableFile();
 #endif
+  TestRevealTargetsAndOpenDirectory();
+  TestFocusRescanGuardsAndStatusDiff();
 
   if (g_failures > 0) {
     std::fprintf(stderr, "launcher_util_test: %d failure(s)\n", g_failures);
