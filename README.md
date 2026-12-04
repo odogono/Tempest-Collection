@@ -228,8 +228,20 @@ dependencies required for the packaged app).
 4. `ctest --test-dir build --output-on-failure` - runs the native test suite.
 5. `bash tools/package_macos.sh --strict-minos --zip --dmg` - assembles, audits, signs inside-out (attaching
    `tools/macos/txk.entitlements` to `Contents/MacOS/txk` only), verifies `txk --check-runtime`, and writes
-   `dist/TempestCollection.app`, `.zip`, and `.dmg`. Pass `--hardened-runtime` (and optionally `CODESIGN_IDENTITY="..."`
-   for Developer ID signing) to sign with Hardened Runtime enabled.
+   `dist/TempestCollection.app`, `.zip`, and `.dmg` using ad-hoc signing (`CODESIGN_IDENTITY="-"`, fully offline).
+   Pass `--hardened-runtime` for local ad-hoc Hardened Runtime testing.
+6. **Developer ID signing and notarization (optional, for public releases):**
+   - Passing any non-`-` `CODESIGN_IDENTITY` (e.g. `CODESIGN_IDENTITY="Developer ID Application: Name (TEAMID)"`)
+     automatically enables Hardened Runtime (`--options runtime`) and secure timestamping (`--timestamp`) on every
+     nested `.dylib`, helper executable, `txk`, and the outer `.app` without injecting `disable-library-validation`,
+     and signs the `.dmg` with `--timestamp`.
+   - Store a `notarytool` keychain profile once (omitting `--password` so `notarytool` prompts securely):
+     `xcrun notarytool store-credentials "TempestNotary" --apple-id "..." --team-id "..."`
+     (or use an App Store Connect API key via `NOTARY_KEY_PATH`, `NOTARY_KEY_ID`, and `NOTARY_ISSUER_ID`; optional
+     `NOTARY_KEYCHAIN` selects a non-default keychain for `NOTARY_KEYCHAIN_PROFILE`).
+   - Run `CODESIGN_IDENTITY="Developer ID Application: ..." NOTARY_KEYCHAIN_PROFILE="TempestNotary" bash tools/package_macos.sh --zip --dmg --notarize`
+     to notarize and staple `.app` (before zipping and building the `.dmg`), sign, notarize, and staple the `.dmg`,
+     and verify both with `xcrun stapler validate` and `spctl --assess`.
 
 ### Credits and licences
 
