@@ -12,7 +12,7 @@
 # Environment overrides:
 #   VITA3K_SRC_DIR            Path to patched vita3k-libretro checkout (default: $ROOT/third_party/vita3k-libretro)
 #   VITA3K_BUILD_DIR          CMake build directory (default: $ROOT/build_vita3k)
-#   MACOSX_DEPLOYMENT_TARGET  macOS minimum deployment target (default: 13.0)
+#   MACOSX_DEPLOYMENT_TARGET  macOS minimum deployment target (default: 13.3)
 #   VITA3K_RECONFIGURE        Set to 1 to force CMake reconfigure when build.ninja already exists
 #
 # CLI options:
@@ -76,7 +76,7 @@ for arg in "$@"; do
   fi
 done
 
-DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.3}"
 export MACOSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET"
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
 

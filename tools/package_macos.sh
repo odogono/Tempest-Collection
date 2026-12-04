@@ -4,20 +4,20 @@
 # firmware, or user saves).
 #
 # Usage:
-#   bash tools/package_macos.sh [--skip-build] [--zip|--release] [--no-libsndfile] \
+#   bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] \
 #     [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--out=PATH]
 #
 # Environment overrides:
 #   BUILD_DIR                 CMake build directory (default: $ROOT/build)
 #   MAME_SRC_DIR              Patched mame-libretro checkout (default: $ROOT/third_party/mame-libretro)
-#   T81_CORE_PATH             Path to tempest_libretro.dylib (default: $BUILD_DIR or $MAME_SRC_DIR)
+#   T81_CORE_PATH             Path to tempest_libretro.dylib (default: $MAME_SRC_DIR or $BUILD_DIR)
 #   VITA3K_SRC_DIR            Patched vita3k-libretro checkout (default: $ROOT/third_party/vita3k-libretro)
 #   VITA3K_BUILD_DIR          Vita3K CMake build directory (default: $ROOT/build_vita3k)
-#   TXK_CORE_PATH             Path to vita3k_libretro.dylib (default: $BUILD_DIR or $VITA3K_BUILD_DIR/lib/Release)
-#   TXK_MOLTENVK_PATH         Path to pinned libMoltenVK.dylib (default: $BUILD_DIR or $VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS)
-#   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: auto-detected from Homebrew)
+#   TXK_CORE_PATH             Path to vita3k_libretro.dylib (default: $VITA3K_BUILD_DIR/lib/Release or $BUILD_DIR)
+#   TXK_MOLTENVK_PATH         Path to pinned libMoltenVK.dylib (default: $VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS or $BUILD_DIR)
+#   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: $ROOT/build_libsndfile/libsndfile.1.dylib, else Homebrew)
 #   CODESIGN_IDENTITY         codesign signing identity (default: "-" for ad-hoc signing)
-#   MACOSX_DEPLOYMENT_TARGET  Target minimum macOS version for built binaries (default: 13.0)
+#   MACOSX_DEPLOYMENT_TARGET  Target minimum macOS version for built binaries (default: 13.3)
 #   APP_VERSION               CFBundleShortVersionString / CFBundleVersion (default: latest v* git tag or 1.4.0)
 set -euo pipefail
 
@@ -27,7 +27,7 @@ MAME_SRC_DIR="${MAME_SRC_DIR:-$ROOT/third_party/mame-libretro}"
 VITA3K_SRC_DIR="${VITA3K_SRC_DIR:-$ROOT/third_party/vita3k-libretro}"
 VITA3K_BUILD_DIR="${VITA3K_BUILD_DIR:-$ROOT/build_vita3k}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
-DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.3}"
 DEFAULT_VER="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v*' 2>/dev/null | sed 's/^v//' || true)"
 APP_VERSION="${APP_VERSION:-${DEFAULT_VER:-1.4.0}}"
 APP_OUT="$ROOT/dist/TempestCollection.app"
@@ -45,6 +45,7 @@ fi
 
 SKIP_BUILD=0
 MAKE_ZIP=0
+MAKE_DMG=0
 NO_LIBSNDFILE=0
 ALLOW_MISSING_MAME=0
 ALLOW_MISSING_VITA3K=0
@@ -53,7 +54,8 @@ HARDENED_RUNTIME=0
 for arg in "$@"; do
   case "$arg" in
     --skip-build) SKIP_BUILD=1 ;;
-    --zip|--release) MAKE_ZIP=1 ;;
+    --zip|--release) MAKE_ZIP=1; STRICT_MINOS=1 ;;
+    --dmg) MAKE_DMG=1; STRICT_MINOS=1 ;;
     --no-libsndfile) NO_LIBSNDFILE=1 ;;
     --allow-missing-mame) ALLOW_MISSING_MAME=1 ;;
     --allow-missing-vita3k) ALLOW_MISSING_VITA3K=1 ;;
@@ -62,7 +64,7 @@ for arg in "$@"; do
     --out=*) APP_OUT="${arg#--out=}" ;;
     *)
       echo "error: unknown option: $arg" >&2
-      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--no-libsndfile] [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--out=PATH]" >&2
+      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--out=PATH]" >&2
       exit 1
       ;;
   esac
@@ -171,26 +173,36 @@ for bin in "${REQUIRED_BINS[@]}"; do
   fi
 done
 
-# Locate libsndfile dylib (unless --no-libsndfile).
+# Locate libsndfile dylib (unless --no-libsndfile): prefer self-contained build_libsndfile/libsndfile.1.dylib over Homebrew.
 SNDFILE_SRC="${LIBSNDFILE_PATH:-}"
+SNDFILE_FROM_HOMEBREW=0
 if [ "$NO_LIBSNDFILE" = "0" ] && [ -z "$SNDFILE_SRC" ]; then
-  for cand in \
-    /opt/homebrew/opt/libsndfile/lib/libsndfile.1.dylib \
-    /usr/local/opt/libsndfile/lib/libsndfile.1.dylib; do
-    if [ -f "$cand" ]; then
-      SNDFILE_SRC="$cand"
-      break
-    fi
-  done
-  if [ -z "$SNDFILE_SRC" ] && command -v brew >/dev/null 2>&1; then
-    BREW_PREFIX="$(brew --prefix libsndfile 2>/dev/null || true)"
-    if [ -n "$BREW_PREFIX" ] && [ -f "$BREW_PREFIX/lib/libsndfile.1.dylib" ]; then
-      SNDFILE_SRC="$BREW_PREFIX/lib/libsndfile.1.dylib"
+  if [ -f "$ROOT/build_libsndfile/libsndfile.1.dylib" ]; then
+    SNDFILE_SRC="$ROOT/build_libsndfile/libsndfile.1.dylib"
+  else
+    for cand in \
+      /opt/homebrew/opt/libsndfile/lib/libsndfile.1.dylib \
+      /usr/local/opt/libsndfile/lib/libsndfile.1.dylib; do
+      if [ -f "$cand" ]; then
+        SNDFILE_SRC="$cand"
+        SNDFILE_FROM_HOMEBREW=1
+        break
+      fi
+    done
+    if [ -z "$SNDFILE_SRC" ] && command -v brew >/dev/null 2>&1; then
+      BREW_PREFIX="$(brew --prefix libsndfile 2>/dev/null || true)"
+      if [ -n "$BREW_PREFIX" ] && [ -f "$BREW_PREFIX/lib/libsndfile.1.dylib" ]; then
+        SNDFILE_SRC="$BREW_PREFIX/lib/libsndfile.1.dylib"
+        SNDFILE_FROM_HOMEBREW=1
+      fi
     fi
   fi
 fi
+if [ "$SNDFILE_FROM_HOMEBREW" = "1" ]; then
+  echo "warning: build_libsndfile/libsndfile.1.dylib not found; falling back to host Homebrew $SNDFILE_SRC (run 'bash tools/build_libsndfile_macos.sh' for a self-contained macOS ${DEPLOY_TARGET} dylib)" >&2
+fi
 if [ "$NO_LIBSNDFILE" = "0" ] && { [ -z "$SNDFILE_SRC" ] || [ ! -f "$SNDFILE_SRC" ]; }; then
-  echo "error: libsndfile.1.dylib not found (install via 'brew install libsndfile', set LIBSNDFILE_PATH=..., or pass --no-libsndfile)" >&2
+  echo "error: libsndfile.1.dylib not found (build with 'bash tools/build_libsndfile_macos.sh', install via 'brew install libsndfile', set LIBSNDFILE_PATH=..., or pass --no-libsndfile)" >&2
   exit 1
 fi
 
@@ -467,8 +479,39 @@ mkdir -p "$LIC_DIR/patches/mame-libretro" "$LIC_DIR/patches/vita3k-libretro"
 [ -f "$ROOT/src/t3k_runtime/THIRD-PARTY.txt" ] && cp "$ROOT/src/t3k_runtime/THIRD-PARTY.txt" "$LIC_DIR/Tempest 3000 native attribution.txt"
 [ -f "$ROOT/third_party/virtualjaguar/LICENSE" ] && cp "$ROOT/third_party/virtualjaguar/LICENSE" "$LIC_DIR/Virtual Jaguar (libretro) - LICENSE.txt"
 [ -f "$ROOT/third_party/SDL/LICENSE.txt" ] && cp "$ROOT/third_party/SDL/LICENSE.txt" "$LIC_DIR/SDL 3 - LICENSE.txt"
-[ -f "$ROOT/third_party/libsndfile/COPYING" ] && cp "$ROOT/third_party/libsndfile/COPYING" "$LIC_DIR/libsndfile - COPYING.txt"
-[ -f "$MAME_SRC_DIR/COPYING" ] && cp "$MAME_SRC_DIR/COPYING" "$LIC_DIR/MAME (libretro) - COPYING.txt"
+if [ "$NO_LIBSNDFILE" = "0" ]; then
+  if [ ! -f "$ROOT/third_party/libsndfile/COPYING" ]; then
+    echo "error: libsndfile LGPL-2.1 licence text not found: $ROOT/third_party/libsndfile/COPYING" >&2
+    exit 1
+  fi
+  cp "$ROOT/third_party/libsndfile/COPYING" "$LIC_DIR/libsndfile - COPYING.txt"
+  if [ ! -f "$ROOT/third_party/licences/Xiph-codecs-LICENSE.txt" ]; then
+    echo "error: Xiph codec BSD licence notices not found: $ROOT/third_party/licences/Xiph-codecs-LICENSE.txt" >&2
+    exit 1
+  fi
+  cp "$ROOT/third_party/licences/Xiph-codecs-LICENSE.txt" "$LIC_DIR/Xiph codecs (libogg, libvorbis, FLAC, Opus) - LICENSE.txt"
+fi
+if [ -n "$MAME_CORE" ]; then
+  MAME_LIC=""
+  for cand in "$MAME_SRC_DIR/COPYING" "$ROOT/third_party/licences/MAME-COPYING.txt"; do
+    if [ -f "$cand" ]; then MAME_LIC="$cand"; break; fi
+  done
+  if [ -z "$MAME_LIC" ]; then
+    echo "error: MAME licence text not found (expected $MAME_SRC_DIR/COPYING or $ROOT/third_party/licences/MAME-COPYING.txt)" >&2
+    exit 1
+  fi
+  cp "$MAME_LIC" "$LIC_DIR/MAME (libretro) - COPYING.txt"
+  MAME_LEGAL_DIR=""
+  for cand in "$MAME_SRC_DIR/docs/legal" "$ROOT/third_party/licences/mame-legal"; do
+    if [ -f "$cand/GPL-2.0" ]; then MAME_LEGAL_DIR="$cand"; break; fi
+  done
+  if [ -z "$MAME_LEGAL_DIR" ]; then
+    echo "error: MAME docs/legal GPL-2.0 text not found (expected $MAME_SRC_DIR/docs/legal/GPL-2.0 or $ROOT/third_party/licences/mame-legal/GPL-2.0)" >&2
+    exit 1
+  fi
+  mkdir -p "$LIC_DIR/mame-legal"
+  cp "$MAME_LEGAL_DIR"/* "$LIC_DIR/mame-legal/"
+fi
 if [ -n "$VITA3K_CORE" ]; then
   VITA3K_LIC=""
   for cand in "$VITA3K_SRC_DIR/COPYING.txt" "$ROOT/third_party/licences/Vita3K-COPYING.txt"; do
@@ -506,9 +549,11 @@ Tempest Collection GitHub repository:
   src/                            the launcher and the game programs (t2k, t3k, t81, txk)
   third_party/virtualjaguar/      Virtual Jaguar (GPL-3), with our changes (LLAMASOFT-NOTES.txt)
   third_party/patches/            our changes to MAME and Vita3K (also in patches/ here), applied by tools/get_third_party.sh to:
-                                    MAME (libretro) https://github.com/libretro/mame at 5f5a0774
-                                    Vita3K (libretro) https://github.com/WizzardSK/vita3k-libretro at 29ad0e79 (GPL-2)
-  SDL 3.4.16, MoltenVK (Apache-2.0, loaded dynamically at runtime), and libsndfile (LGPL-2.1, loaded dynamically at runtime) are used unmodified.
+                                    MAME (libretro) https://github.com/libretro/mame at 5f5a0774 (GPL-2.0, full texts in mame-legal/)
+                                    Vita3K (libretro) https://github.com/WizzardSK/vita3k-libretro at 29ad0e79 (GPL-2.0)
+  SDL 3.4.16 (zlib) and MoltenVK (Apache-2.0, loaded dynamically at runtime) are used unmodified.
+  libsndfile 1.2.2 (LGPL-2.1, loaded dynamically at runtime) is built unmodified by tools/build_libsndfile_macos.sh
+  with statically linked Xiph BSD codecs (libogg 1.3.5, libvorbis 1.3.7, FLAC 1.4.3, Opus 1.5.2; notices included here).
 EOF
 
 cat > "$RES_DIR/README.txt" <<'EOF'
@@ -770,4 +815,18 @@ if [ "$MAKE_ZIP" = "1" ]; then
   ditto -c -k --sequesterRsrc --keepParent "$APP_OUT" "$ZIP_PATH"
   ZIP_SIZE="$(du -sh "$ZIP_PATH" | awk '{print $1}')"
   echo "OK: release zip $ZIP_PATH ($ZIP_SIZE)"
+fi
+
+if [ "$MAKE_DMG" = "1" ]; then
+  DMG_PATH="$(dirname "$APP_OUT")/TempestCollection-macos-arm64-$(date +%Y-%m-%d).dmg"
+  DMG_STAGE="$STAGE_TMP/dmg_root"
+  DMG_TMP="$STAGE_TMP/out.dmg"
+  mkdir -p "$DMG_STAGE"
+  ditto "$APP_OUT" "$DMG_STAGE/$(basename "$APP_OUT")"
+  ln -s /Applications "$DMG_STAGE/Applications"
+  cp "$APP_OUT/Contents/Resources/README.txt" "$DMG_STAGE/README.txt"
+  hdiutil create -volname "Tempest Collection" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_TMP" >/dev/null
+  mv -f "$DMG_TMP" "$DMG_PATH"
+  DMG_SIZE="$(du -sh "$DMG_PATH" | awk '{print $1}')"
+  echo "OK: release dmg $DMG_PATH ($DMG_SIZE)"
 fi

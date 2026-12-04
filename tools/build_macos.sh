@@ -14,7 +14,7 @@
 #   VITA3K_BUILD_DIR          Vita3K CMake build directory (default: $ROOT/build_vita3k)
 #   TXK_CORE_PATH             Path to built vita3k_libretro.dylib (default: $VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib)
 #   TXK_MOLTENVK_PATH         Path to pinned libMoltenVK.dylib (default: $VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib)
-#   MACOSX_DEPLOYMENT_TARGET  macOS minimum deployment target (default: 13.0)
+#   MACOSX_DEPLOYMENT_TARGET  macOS minimum deployment target (default: 13.3)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,7 +25,7 @@ VITA3K_SRC_DIR="${VITA3K_SRC_DIR:-$ROOT/third_party/vita3k-libretro}"
 VITA3K_BUILD_DIR="${VITA3K_BUILD_DIR:-$ROOT/build_vita3k}"
 TXK_CORE="${TXK_CORE_PATH:-$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib}"
 TXK_MOLTENVK="${TXK_MOLTENVK_PATH:-$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib}"
-DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.3}"
 
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "error: tools/build_macos.sh is for macOS (use build.bat on Windows)" >&2
