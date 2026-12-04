@@ -107,16 +107,16 @@ inline std::string FindGame(const std::string& given, const path_util::AppPaths&
                             const std::filesystem::path& cwd, const std::string& env_override = {}) {
   if (!given.empty()) return given;
   std::error_code ec;
-  if (!env_override.empty() && std::filesystem::exists(env_override, ec)) return env_override;
+  if (!env_override.empty() && std::filesystem::exists(path_util::Utf8Path(env_override), ec)) return env_override;
   const std::vector<std::filesystem::path> dirs = GameSearchDirs(app, cwd);
   for (const std::filesystem::path& d : dirs) {
     if (d.empty()) continue;
     for (auto& e : std::filesystem::directory_iterator(d, ec)) {
-      if (e.is_directory(ec) && IsTxkUnpackedDir(e.path())) return e.path().string();
+      if (e.is_directory(ec) && IsTxkUnpackedDir(e.path())) return path_util::PathUtf8(e.path());
     }
   }
   const std::filesystem::path pkg = vitapkg::FindTxK(dirs);
-  return pkg.empty() ? std::string() : pkg.string();
+  return pkg.empty() ? std::string() : path_util::PathUtf8(pkg);
 }
 
 inline std::string FindGame(const std::string& given, const std::filesystem::path& base,

@@ -103,11 +103,23 @@ if command -v ccache >/dev/null 2>&1; then
 fi
 
 if [ -f "$BUILD_DIR/CMakeCache.txt" ] && [ "$RECONFIGURE" = "0" ]; then
-  CACHED_TARGET="$(grep '^CMAKE_OSX_DEPLOYMENT_TARGET:' "$BUILD_DIR/CMakeCache.txt" | head -n 1 | cut -d= -f2- || true)"
-  if [ "$CACHED_TARGET" != "$DEPLOY_TARGET" ]; then
-    echo "== Reconfiguring $BUILD_DIR (CMAKE_OSX_DEPLOYMENT_TARGET '${CACHED_TARGET:-<unset>}' -> '$DEPLOY_TARGET')"
-    RECONFIGURE=1
-  fi
+  cache_val() {
+    grep "^$1:" "$BUILD_DIR/CMakeCache.txt" | head -n 1 | cut -d= -f2- || true
+  }
+  for pair in \
+    "CMAKE_OSX_DEPLOYMENT_TARGET:$DEPLOY_TARGET" \
+    "T81_CORE_PATH:$CORE_PATH" \
+    "TXK_CORE_PATH:$TXK_CORE" \
+    "TXK_MOLTENVK_PATH:$TXK_MOLTENVK"; do
+    KEY="${pair%%:*}"
+    WANT="${pair#*:}"
+    CUR="$(cache_val "$KEY")"
+    if [ "$CUR" != "$WANT" ]; then
+      echo "== Reconfiguring $BUILD_DIR ($KEY '${CUR:-<unset>}' -> '$WANT')"
+      RECONFIGURE=1
+      break
+    fi
+  done
 fi
 
 if [ ! -f "$BUILD_DIR/build.ninja" ] || [ "$RECONFIGURE" = "1" ]; then

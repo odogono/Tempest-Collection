@@ -45,6 +45,11 @@
 #undef min
 #undef max
 #endif
+#ifdef __APPLE__
+#include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -256,7 +261,7 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
 
 int main(int argc, char** argv) {
   std::string game, core_arg, firmware_dir, system_override, wav, userdata, winshot_file;
-  bool headless = false, from_launcher = false;
+  bool headless = false, from_launcher = false, check_runtime = false;
   int frames = -1, menu_test = 0, winshot_at = -1, win_w = 0, win_h = 0;
   struct SetOpt { int frame; std::string key, value; };
   std::vector<SetOpt> setopts;
@@ -273,6 +278,7 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     auto val = [&](const char* p) { return a.substr(std::strlen(p)); };
     if (a == "--headless") headless = true;
+    else if (a == "--check-runtime") { check_runtime = true; headless = true; }
     else if (a == "--from-launcher") from_launcher = true;
     else if (a == "--menu" || a == "--menu=all") menu_test = a == "--menu" ? 1 : 2;
     else if (a.rfind("--winshot=", 0) == 0) {
@@ -370,6 +376,52 @@ int main(int argc, char** argv) {
   }
   const path_util::AppPaths app = path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
   const fs::path base = app.resources_dir;
+  if (check_runtime) {
+    const char* core_env = std::getenv("TXK_CORE");
+    const std::string core_path = txk_persist::ResolveCorePath(core_arg, base, core_env ? core_env : "");
+    SDL_SharedObject* core_so = SDL_LoadObject(core_path.c_str());
+    if (!core_so || !SDL_LoadFunction(core_so, "retro_run")) {
+      std::fprintf(stderr, "check-runtime: failed to load Vita3K core '%s': %s\n", core_path.c_str(), SDL_GetError());
+      if (core_so) SDL_UnloadObject(core_so);
+      SDL_Quit();
+      return 1;
+    }
+    SDL_UnloadObject(core_so);
+#ifdef __APPLE__
+    const char* mvk_env = std::getenv("LR_MOLTENVK_PATH");
+    SDL_SharedObject* mvk_so = nullptr;
+    std::string mvk_loaded;
+    for (const auto& cand : path_util::RuntimeLibraryCandidates(base, "libMoltenVK.dylib", mvk_env ? mvk_env : "")) {
+      mvk_so = SDL_LoadObject(cand.string().c_str());
+      if (mvk_so) { mvk_loaded = cand.string(); break; }
+    }
+    if (!mvk_so || !SDL_LoadFunction(mvk_so, "vkGetInstanceProcAddr")) {
+      std::fprintf(stderr, "check-runtime: failed to load libMoltenVK.dylib: %s\n", SDL_GetError());
+      if (mvk_so) SDL_UnloadObject(mvk_so);
+      SDL_Quit();
+      return 1;
+    }
+    SDL_UnloadObject(mvk_so);
+#if defined(__aarch64__)
+    const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+    void* jit_mem = ::mmap(nullptr, page, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+    if (jit_mem == MAP_FAILED) {
+      std::fprintf(stderr, "check-runtime: MAP_JIT allocation failed (check com.apple.security.cs.allow-jit)\n");
+      SDL_Quit();
+      return 1;
+    }
+    ::pthread_jit_write_protect_np(0);
+    std::memset(jit_mem, 0, 16);
+    ::pthread_jit_write_protect_np(1);
+    ::munmap(jit_mem, page);
+#endif
+    std::fprintf(stderr, "check-runtime: OK (core=%s, moltenvk=%s, MAP_JIT=ok)\n", core_path.c_str(), mvk_loaded.c_str());
+#else
+    std::fprintf(stderr, "check-runtime: OK (core=%s)\n", core_path.c_str());
+#endif
+    SDL_Quit();
+    return 0;
+  }
   std::error_code cwd_ec;
   const fs::path cwd = fs::current_path(cwd_ec);
   const bool userdata_given = !userdata.empty();

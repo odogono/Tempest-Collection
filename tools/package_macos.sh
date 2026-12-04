@@ -111,20 +111,13 @@ if [ "$SKIP_BUILD" = "0" ]; then
     bash "$ROOT/tools/build_macos.sh" ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
 fi
 
-for bin in tempest t2k t3k t81 txk; do
-  if [ ! -x "$BUILD_DIR/$bin" ]; then
-    echo "error: missing built executable: $BUILD_DIR/$bin (run without --skip-build)" >&2
-    exit 1
-  fi
-done
-
-# Locate tempest_libretro.dylib (honoring T81_CORE_PATH and MAME_SRC_DIR).
+# Locate tempest_libretro.dylib (honoring T81_CORE_PATH and MAME_SRC_DIR before BUILD_DIR fallback).
 MAME_CORE="${T81_CORE_PATH:-}"
 if [ -z "$MAME_CORE" ]; then
-  if [ -f "$BUILD_DIR/tempest_libretro.dylib" ]; then
-    MAME_CORE="$BUILD_DIR/tempest_libretro.dylib"
-  elif [ -f "$MAME_SRC_DIR/tempest_libretro.dylib" ]; then
+  if [ -f "$MAME_SRC_DIR/tempest_libretro.dylib" ]; then
     MAME_CORE="$MAME_SRC_DIR/tempest_libretro.dylib"
+  elif [ -f "$BUILD_DIR/tempest_libretro.dylib" ]; then
+    MAME_CORE="$BUILD_DIR/tempest_libretro.dylib"
   fi
 fi
 if [ -z "$MAME_CORE" ] || [ ! -f "$MAME_CORE" ]; then
@@ -137,33 +130,46 @@ if [ -z "$MAME_CORE" ] || [ ! -f "$MAME_CORE" ]; then
   fi
 fi
 
-# Locate vita3k_libretro.dylib and pinned libMoltenVK.dylib (honoring TXK_CORE_PATH / TXK_MOLTENVK_PATH / VITA3K_BUILD_DIR).
+# Locate vita3k_libretro.dylib and pinned libMoltenVK.dylib (honoring explicit paths and VITA3K_BUILD_DIR before BUILD_DIR fallback).
 VITA3K_CORE="${TXK_CORE_PATH:-}"
 if [ -z "$VITA3K_CORE" ]; then
-  if [ -f "$BUILD_DIR/vita3k_libretro.dylib" ]; then
-    VITA3K_CORE="$BUILD_DIR/vita3k_libretro.dylib"
-  elif [ -f "$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib" ]; then
+  if [ -f "$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib" ]; then
     VITA3K_CORE="$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib"
+  elif [ -f "$BUILD_DIR/vita3k_libretro.dylib" ]; then
+    VITA3K_CORE="$BUILD_DIR/vita3k_libretro.dylib"
   fi
 fi
 MOLTENVK_LIB="${TXK_MOLTENVK_PATH:-}"
 if [ -z "$MOLTENVK_LIB" ]; then
-  if [ -f "$BUILD_DIR/libMoltenVK.dylib" ]; then
-    MOLTENVK_LIB="$BUILD_DIR/libMoltenVK.dylib"
-  elif [ -f "$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib" ]; then
+  if [ -f "$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib" ]; then
     MOLTENVK_LIB="$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib"
+  elif [ -f "$BUILD_DIR/libMoltenVK.dylib" ]; then
+    MOLTENVK_LIB="$BUILD_DIR/libMoltenVK.dylib"
   fi
 fi
+BUNDLE_TXK=1
 if [ -z "$VITA3K_CORE" ] || [ ! -f "$VITA3K_CORE" ] || [ -z "$MOLTENVK_LIB" ] || [ ! -f "$MOLTENVK_LIB" ]; then
   if [ "$ALLOW_MISSING_VITA3K" = "1" ]; then
-    echo "warning: packaging without vita3k_libretro.dylib / libMoltenVK.dylib (--allow-missing-vita3k)" >&2
+    echo "warning: packaging without txk / vita3k_libretro.dylib / libMoltenVK.dylib (--allow-missing-vita3k)" >&2
     VITA3K_CORE=""
     MOLTENVK_LIB=""
+    BUNDLE_TXK=0
   else
     echo "error: vita3k_libretro.dylib or libMoltenVK.dylib not found (build with 'bash tools/build_vita3k.sh', set TXK_CORE_PATH=... TXK_MOLTENVK_PATH=..., or pass --allow-missing-vita3k)" >&2
     exit 1
   fi
 fi
+
+REQUIRED_BINS=(tempest t2k t3k t81)
+if [ "$BUNDLE_TXK" = "1" ]; then
+  REQUIRED_BINS+=(txk)
+fi
+for bin in "${REQUIRED_BINS[@]}"; do
+  if [ ! -x "$BUILD_DIR/$bin" ]; then
+    echo "error: missing built executable: $BUILD_DIR/$bin (run without --skip-build)" >&2
+    exit 1
+  fi
+done
 
 # Locate libsndfile dylib (unless --no-libsndfile).
 SNDFILE_SRC="${LIBSNDFILE_PATH:-}"
@@ -207,8 +213,11 @@ cp "$BUILD_DIR/tempest" "$MACOS_DIR/TempestCollection"
 cp "$BUILD_DIR/t2k" "$MACOS_DIR/t2k"
 cp "$BUILD_DIR/t3k" "$MACOS_DIR/t3k"
 cp "$BUILD_DIR/t81" "$MACOS_DIR/t81"
-cp "$BUILD_DIR/txk" "$MACOS_DIR/txk"
-chmod +x "$MACOS_DIR/TempestCollection" "$MACOS_DIR/t2k" "$MACOS_DIR/t3k" "$MACOS_DIR/t81" "$MACOS_DIR/txk"
+chmod +x "$MACOS_DIR/TempestCollection" "$MACOS_DIR/t2k" "$MACOS_DIR/t3k" "$MACOS_DIR/t81"
+if [ "$BUNDLE_TXK" = "1" ]; then
+  cp "$BUILD_DIR/txk" "$MACOS_DIR/txk"
+  chmod +x "$MACOS_DIR/txk"
+fi
 
 # 2. Generate AppIcon.icns from res/icon.png via sips + iconutil.
 if [ ! -f "$ROOT/res/icon.png" ]; then
@@ -460,7 +469,25 @@ mkdir -p "$LIC_DIR/patches/mame-libretro" "$LIC_DIR/patches/vita3k-libretro"
 [ -f "$ROOT/third_party/SDL/LICENSE.txt" ] && cp "$ROOT/third_party/SDL/LICENSE.txt" "$LIC_DIR/SDL 3 - LICENSE.txt"
 [ -f "$ROOT/third_party/libsndfile/COPYING" ] && cp "$ROOT/third_party/libsndfile/COPYING" "$LIC_DIR/libsndfile - COPYING.txt"
 [ -f "$MAME_SRC_DIR/COPYING" ] && cp "$MAME_SRC_DIR/COPYING" "$LIC_DIR/MAME (libretro) - COPYING.txt"
-[ -f "$VITA3K_SRC_DIR/COPYING.txt" ] && cp "$VITA3K_SRC_DIR/COPYING.txt" "$LIC_DIR/Vita3K (libretro) - COPYING.txt"
+if [ -n "$VITA3K_CORE" ]; then
+  VITA3K_LIC=""
+  for cand in "$VITA3K_SRC_DIR/COPYING.txt" "$ROOT/third_party/licences/Vita3K-COPYING.txt"; do
+    if [ -f "$cand" ]; then VITA3K_LIC="$cand"; break; fi
+  done
+  if [ -z "$VITA3K_LIC" ]; then
+    echo "error: Vita3K licence text not found (expected $VITA3K_SRC_DIR/COPYING.txt or $ROOT/third_party/licences/Vita3K-COPYING.txt)" >&2
+    exit 1
+  fi
+  cp "$VITA3K_LIC" "$LIC_DIR/Vita3K (libretro) - COPYING.txt"
+fi
+if [ -n "$MOLTENVK_LIB" ]; then
+  MVK_LIC="$ROOT/third_party/licences/MoltenVK-LICENSE.txt"
+  if [ ! -f "$MVK_LIC" ]; then
+    echo "error: MoltenVK Apache-2.0 licence text not found: $MVK_LIC" >&2
+    exit 1
+  fi
+  cp "$MVK_LIC" "$LIC_DIR/MoltenVK - LICENSE.txt"
+fi
 for p in "$ROOT/third_party/patches/mame-libretro"/*.patch; do
   [ -f "$p" ] && cp "$p" "$LIC_DIR/patches/mame-libretro/"
 done
@@ -527,23 +554,22 @@ import os, sys
 app_root = os.path.abspath(sys.argv[1])
 forbidden_exts = {
     ".jag", ".j64", ".rom", ".iso", ".mdf", ".mds", ".nuz", ".chd",
-    ".pup", ".pkg", ".rif", ".zrif", ".state", ".eeprom", ".bak",
+    ".pup", ".pkg", ".rif", ".zrif", ".vpk", ".suprx", ".self", ".sprx",
+    ".state", ".eeprom", ".bak",
 }
-forbidden_names = {"tempest.zip", "eboot.bin"}
+forbidden_names = {"tempest.zip", "eboot.bin", "work.bin", "param.sfo"}
+forbidden_dirs = {"userdata", "vita_firmware", "pcsb00494", "pcse00397", "vs0", "os0", "sa0"}
 violations = []
 
 for dirpath, _, filenames in os.walk(app_root):
     rel_dir = os.path.relpath(dirpath, app_root).replace("\\", "/").lower()
+    dir_parts = set(rel_dir.split("/")) if rel_dir != "." else set()
+    bad_dir = bool(dir_parts & forbidden_dirs) or "/system/vita3k/" in f"/{rel_dir}/"
     for fn in filenames:
         rel = f"{rel_dir}/{fn}" if rel_dir != "." else fn
         low = fn.lower()
         _, ext = os.path.splitext(low)
-        if (
-            ext in forbidden_exts
-            or low in forbidden_names
-            or "/userdata/" in f"/{rel.lower()}"
-            or "/system/vita3k/" in f"/{rel.lower()}"
-        ):
+        if ext in forbidden_exts or low in forbidden_names or bad_dir:
             violations.append(rel)
 
 if violations:
@@ -563,18 +589,14 @@ if [ "$HARDENED_RUNTIME" = "1" ]; then
   SIGN_OPTS+=(--options runtime)
   if [ "$CODESIGN_IDENTITY" = "-" ]; then
     TXK_ENTITLEMENTS="$STAGE_TMP/txk-adhoc-runtime.entitlements"
-    cat > "$TXK_ENTITLEMENTS" <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>com.apple.security.cs.allow-jit</key>
-  <true/>
-  <key>com.apple.security.cs.disable-library-validation</key>
-  <true/>
-</dict>
-</plist>
-EOF
+    python3 - "$TXK_ENTITLEMENTS_SRC" "$TXK_ENTITLEMENTS" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+data["com.apple.security.cs.disable-library-validation"] = True
+with open(sys.argv[2], "wb") as f:
+    plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+PY
     plutil -lint "$TXK_ENTITLEMENTS" >/dev/null
     ADHOC_DL_ENTITLEMENTS="$STAGE_TMP/adhoc-runtime-dlopen.entitlements"
     cat > "$ADHOC_DL_ENTITLEMENTS" <<'EOF'
@@ -604,25 +626,36 @@ if [ -n "$ADHOC_DL_ENTITLEMENTS" ]; then
 else
   codesign "${SIGN_OPTS[@]}" "$MACOS_DIR/t81"
 fi
-codesign "${SIGN_OPTS[@]}" --entitlements "$TXK_ENTITLEMENTS" "$MACOS_DIR/txk"
+if [ "$BUNDLE_TXK" = "1" ]; then
+  codesign "${SIGN_OPTS[@]}" --entitlements "$TXK_ENTITLEMENTS" "$MACOS_DIR/txk"
+fi
 if [ -n "$ADHOC_DL_ENTITLEMENTS" ]; then
   codesign "${SIGN_OPTS[@]}" --entitlements "$ADHOC_DL_ENTITLEMENTS" "$STAGE_APP"
 else
   codesign "${SIGN_OPTS[@]}" "$STAGE_APP"
 fi
 
-# 9. Post-assembly verification: codesign, txk entitlements isolation, arm64 slices, and resolved in-bundle linkage.
+# 9. Post-assembly verification: codesign, txk entitlements isolation, txk runtime/JIT smoke check, arm64 slices, and resolved linkage.
 echo "== Verifying bundle signature, entitlements, and linkage"
 codesign --verify --deep --strict "$STAGE_APP"
-TXK_ENT_OUT="$(codesign -d --entitlements - --xml "$MACOS_DIR/txk" 2>/dev/null || true)"
-if ! grep -q "com.apple.security.cs.allow-jit" <<< "$TXK_ENT_OUT"; then
-  echo "error: signed Contents/MacOS/txk is missing com.apple.security.cs.allow-jit entitlement" >&2
-  exit 1
+if [ "$BUNDLE_TXK" = "1" ]; then
+  TXK_ENT_OUT="$(codesign -d --entitlements - --xml "$MACOS_DIR/txk" 2>/dev/null || true)"
+  if ! grep -q "com.apple.security.cs.allow-jit" <<< "$TXK_ENT_OUT"; then
+    echo "error: signed Contents/MacOS/txk is missing com.apple.security.cs.allow-jit entitlement" >&2
+    exit 1
+  fi
 fi
-LAUNCHER_ENT_OUT="$(codesign -d --entitlements - --xml "$MACOS_DIR/TempestCollection" 2>/dev/null || true)"
-if grep -q "com.apple.security.cs.allow-jit" <<< "$LAUNCHER_ENT_OUT"; then
-  echo "error: com.apple.security.cs.allow-jit leaked onto Contents/MacOS/TempestCollection" >&2
-  exit 1
+for macho in "$MACOS_DIR"/* "$FW_DIR"/*.dylib; do
+  [ -f "$macho" ] || continue
+  [ "$macho" = "$MACOS_DIR/txk" ] && continue
+  ENT_OUT="$(codesign -d --entitlements - --xml "$macho" 2>/dev/null || true)"
+  if grep -q "com.apple.security.cs.allow-jit" <<< "$ENT_OUT"; then
+    echo "error: com.apple.security.cs.allow-jit leaked onto $macho" >&2
+    exit 1
+  fi
+done
+if [ "$BUNDLE_TXK" = "1" ]; then
+  (cd / && "$MACOS_DIR/txk" --check-runtime)
 fi
 
 python3 - "$STAGE_APP" <<'PY'

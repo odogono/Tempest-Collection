@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -287,12 +288,17 @@ inline std::filesystem::path ResolveSystemDir(const std::string& explicit_dir, c
                   : clean_udir / "system";
       }
       std::filesystem::create_directories(out, ec);
-      return out;
+      if (!ec && ::access(out.c_str(), W_OK) == 0) return out;
     }
   }
 #endif
   const std::filesystem::path fallback = udir / "system";
+  ec.clear();
   std::filesystem::create_directories(fallback, ec);
+#ifndef _WIN32
+  if (ec || ::access(fallback.c_str(), W_OK) != 0)
+    std::fprintf(stderr, "warning: system directory is not writable: %s\n", fallback.string().c_str());
+#endif
   return fallback;
 }
 

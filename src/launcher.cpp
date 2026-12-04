@@ -643,34 +643,48 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
             "    " + PathUtf8(game_dir), "(on its first start the launcher offers to compress it: 743 -> 196 MB)"};
   }
   if (id == "txk") {
-    bool game = any([](const fs::directory_entry& e) {
-      std::error_code ec;
-      return e.is_directory(ec) && txk_persist::IsTxkUnpackedDir(e.path());
-    });
-    if (!game) {
-      std::error_code ec;
-      if (const char* env = std::getenv("TXK_GAME"); env && *env && fs::exists(Utf8Path(env), ec)) game = true;
-    }
-    if (!game) {   // TxK's PSN package (any region; vita_pkg.h): fine with its licence beside it (or installed)
-      vitapkg::Info info;
-      const fs::path pkg = vitapkg::FindTxK(dirs, &info);
-      if (!pkg.empty()) {
-        if (!vitapkg::FindLicence(pkg, info, vita_system_dir).empty()) {
+    std::error_code cwd_ec;
+    const fs::path cwd = fs::current_path(cwd_ec);
+    const fs::path txk_cwd = cwd_ec ? fs::path{} : cwd;
+    const char* game_env = std::getenv("TXK_GAME");
+    const std::string found = txk_persist::FindGame("", app, txk_cwd, game_env ? game_env : "");
+    bool game = false;
+    bool vitamin_found = false;
+    if (!found.empty()) {
+      const fs::path cand = Utf8Path(found);
+      if (vitapkg::LowerExt(cand) == ".pkg") {
+        vitapkg::Info info;
+        const bool known = vitapkg::ReadInfo(cand, &info);
+        if (known && !vitapkg::FindLicence(cand, info, vita_system_dir).empty()) {
           game = true;
         } else {
-          const std::string stem = pkg.stem().string();
+          const std::string stem = cand.stem().string();
           if (status) *status = "licence needed";
-          return {"TxK's package (" + info.title_id + ") needs its licence: the zRIF text in a file named",
+          return {"TxK's package (" + (known ? info.title_id : cand.filename().string()) +
+                      ") needs its licence: the zRIF text in a file named",
                   "    " + (stem.size() > 40 ? stem.substr(0, 40) + "..." : stem) + ".zrif",
                   "(any name is fine if it is the only .zrif there), or its work.bin / .rif licence,",
-                  "next to the package in " + pkg.parent_path().string()};
+                  "next to the package in " + cand.parent_path().string()};
         }
+      } else if (txk_persist::IsTxkVitaminDump(cand)) {
+        vitamin_found = true;
+      } else {
+        game = true;
       }
     }
-    if (!game && any([](const fs::directory_entry& e) {
-          std::error_code ec;
-          return e.is_directory(ec) && txk_persist::IsTxkVitaminDump(e.path());
-        })) {
+    if (!game && !vitamin_found) {
+      for (const fs::path& d : txk_persist::GameSearchDirs(app, txk_cwd)) {
+        std::error_code ec;
+        for (auto& e : fs::directory_iterator(d, ec)) {
+          if (e.is_directory(ec) && txk_persist::IsTxkVitaminDump(e.path())) {
+            vitamin_found = true;
+            break;
+          }
+        }
+        if (vitamin_found) break;
+      }
+    }
+    if (!game && vitamin_found) {
       if (status) *status = "unsupported game dump";
       return {"A Vitamin dump (sce_module\\steroid.suprx): Vita3K can't run it.",
               "Make a NoNpDrm / FAGDec dump (or use the .pkg + zRIF key)",
@@ -697,19 +711,12 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
   return {};
 }
 
-fs::path LauncherVitaSystemDir(const path_util::AppPaths& app, const std::string& userdata_arg) {
-#ifndef _WIN32
-  if (!userdata_arg.empty()) return Utf8Path(userdata_arg) / "system" / "vita3k";
-#else
-  (void)userdata_arg;
-#endif
-  return app.system_dir / "vita3k";
-}
-
 std::vector<Game> MakeGames(const path_util::AppPaths& app, const std::string& userdata_arg = {}) {
   const fs::path& base = app.resources_dir;
   const fs::path& exe_dir = app.exe_dir;
-  const fs::path vita_system_dir = LauncherVitaSystemDir(app, userdata_arg);
+  const bool userdata_given = !userdata_arg.empty();
+  const fs::path udir = userdata_given ? Utf8Path(userdata_arg) : app.userdata_dir;
+  const fs::path vita_system_dir = txk_persist::ResolveSystemDir("", app, udir, userdata_given) / "vita3k";
 #ifdef _WIN32
   std::vector<Game> g = {
       {"t81", "TEMPEST", "1981 - ARCADE", "ATARI - DAVE THEURER", Kind::Program, "t81.exe", ""},

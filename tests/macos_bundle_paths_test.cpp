@@ -177,6 +177,15 @@ void TestResolveSystemDirNeverMutatesBundle() {
   const fs::path isolated = path_util::ResolveSystemDir("", bundle_res / "", custom_udir, true, app_support / "system");
   CHECK(isolated == custom_udir / "system");
   CHECK(!fs::exists(bundle_res / "system"));
+
+  // Unwritable bundled system_dir falls back cleanly to <udir>/system.
+  const fs::path ro_parent = tmp.path / "readonly_parent";
+  fs::create_directories(ro_parent);
+  fs::permissions(ro_parent, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+  const fs::path fallback_sys = path_util::ResolveSystemDir("", bundle_res / "", udir, false, ro_parent / "system");
+  fs::permissions(ro_parent, fs::perms::owner_all, fs::perm_options::replace);
+  CHECK(fallback_sys == udir / "system");
+  CHECK(!fs::exists(ro_parent / "system"));
 #endif
 }
 
