@@ -1,9 +1,12 @@
 // lr_host.h - drives a libretro core loaded at run time from its shared library (.dylib on macOS, .dll on Windows;
 // every core exports retro_*, so each one lives in its own program): Vita3K for TxK (txk), MAME for arcade Tempest
 // (t81).
-// Hardware rendering (Windows only): a core asking for OpenGL core profile (SET_HW_RENDER, OPENGL_CORE; Vita3K wants
-// 4.4) gets a hidden SDL OpenGL window and an FBO as big as its largest picture, read back to XRGB8888 for the SDL
-// renderer. On macOS, HW render is currently disabled and SET_HW_RENDER returns false.
+// Hardware rendering:
+// - Windows: a core asking for OpenGL core profile (SET_HW_RENDER, OPENGL_CORE; Vita3K wants 4.4) gets a hidden SDL
+//   OpenGL window and an FBO as big as its largest picture, read back to XRGB8888 for the SDL renderer.
+// - macOS (targets built with LR_HOST_VULKAN, i.e. txk): a core asking for Vulkan (SET_HW_RENDER, VULKAN) gets an
+//   offscreen Vulkan 1.1 device via direct libMoltenVK.dylib loading (ADR 0002), read back through a staging buffer
+//   to XRGB8888 for the SDL renderer. Targets without LR_HOST_VULKAN (t81) reject HW render.
 // Software cores (MAME) hand XRGB8888 frames straight over. Core options come from a key -> value map (SetOption);
 // the core's own defaults for the rest.
 #pragma once

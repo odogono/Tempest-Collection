@@ -163,20 +163,54 @@ if(BUILD_TESTING)
   set_tests_properties(tempest_launcher_smoke PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-# Remaining targets are gated on WIN32 until their macOS port issue (#7) lands.
-if(NOT WIN32)
-  return()
+# TxK (PS Vita): Vita3K libretro core loaded at run time (tools/build_vita3k.sh on macOS ->
+# build_vita3k/lib/Release/vita3k_libretro.dylib + libMoltenVK.dylib; tools\build_vita3k.bat on Windows ->
+# build_vita3k\bin\Release\vita3k_libretro.dll). Firmware comes from vita_firmware\ (txk links it into system/vita3k/).
+# Gated to platforms with an lr_host HW rendering backend (OpenGL 4.4 on Windows, Vulkan/MoltenVK on macOS).
+if(WIN32 OR APPLE)
+  add_executable(txk src/txk_main.cpp src/volume.cpp src/txk_menu.cpp src/lr_host.cpp src/settings.cpp src/runlog.cpp src/menu.cpp src/pixfont.cpp src/controls.cpp src/pads.cpp)
+  target_link_libraries(txk PRIVATE SDL3::SDL3-static)
+  target_compile_definitions(txk PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+  if(WIN32)
+    set_target_properties(txk PROPERTIES WIN32_EXECUTABLE TRUE)
+    target_link_libraries(txk PRIVATE opengl32 winmm)
+  elseif(APPLE)
+    # Decouple from third_party/vita3k-libretro: reuse Khronos Vulkan headers bundled in SDL3 and our vendored
+    # MIT libretro_vulkan.h (which includes "libretro.h" from virtualjaguar's libretro-common).
+    target_compile_definitions(txk PRIVATE LR_HOST_VULKAN)
+    target_include_directories(txk PRIVATE
+      "${TEMPEST_SDL_SOURCE_DIR}/src/video/khronos"
+      "${CMAKE_SOURCE_DIR}/third_party/virtualjaguar/libretro-common/include")
+  endif()
+
+  if(WIN32)
+    set(TXK_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/bin/Release/vita3k_libretro.dll")
+  else()
+    set(TXK_DEFAULT_CORE_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/lib/Release/vita3k_libretro.dylib")
+  endif()
+  set(TXK_CORE_PATH "${TXK_DEFAULT_CORE_PATH}" CACHE FILEPATH "Path to built Vita3K libretro core")
+
+  if(WIN32)
+    add_custom_target(txk_runtime ALL
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${TXK_CORE_PATH}" "$<TARGET_FILE_DIR:txk>"
+      DEPENDS txk)
+  else()
+    set(TXK_MOLTENVK_PATH "${CMAKE_SOURCE_DIR}/build_vita3k/external/MoltenVK/dylib/macOS/libMoltenVK.dylib"
+        CACHE FILEPATH "Path to pinned MoltenVK dylib")
+    add_custom_target(txk_runtime ALL
+      COMMAND ${CMAKE_COMMAND} "-DSRC=${TXK_CORE_PATH}" "-DDST=$<TARGET_FILE_DIR:txk>"
+              "-DWHAT=txk_runtime" "-DBUILD_SCRIPT=tools/build_vita3k.sh" "-DVAR=TXK_CORE_PATH"
+              -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
+      COMMAND ${CMAKE_COMMAND} "-DSRC=${TXK_MOLTENVK_PATH}" "-DDST=$<TARGET_FILE_DIR:txk>"
+              "-DWHAT=txk_runtime" "-DBUILD_SCRIPT=tools/build_vita3k.sh" "-DVAR=TXK_MOLTENVK_PATH"
+              -P "${CMAKE_SOURCE_DIR}/cmake/CopyIfExists.cmake"
+      DEPENDS txk)
+  endif()
 endif()
 
-# TxK (PS Vita): the Vita3K libretro core is a separate DLL (tools\build_vita3k.bat -> build_vita3k\bin\Release\),
-# loaded at run time. Firmware comes from vita_firmware\ (txk.exe links it into system\vita3k\ on first start).
-add_executable(txk WIN32 src/txk_main.cpp src/volume.cpp src/txk_menu.cpp src/lr_host.cpp src/settings.cpp src/runlog.cpp src/menu.cpp src/pixfont.cpp src/controls.cpp src/pads.cpp)
-target_link_libraries(txk PRIVATE SDL3::SDL3-static opengl32)
-target_compile_definitions(txk PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-if(WIN32)
-  target_link_libraries(txk PRIVATE winmm)
+if(BUILD_TESTING)
+  add_executable(txk_persist_test tests/txk_persist_test.cpp)
+  target_include_directories(txk_persist_test PRIVATE src)
+  target_compile_definitions(txk_persist_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME txk_persist COMMAND txk_persist_test)
 endif()
-add_custom_target(txk_runtime ALL
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/build_vita3k/bin/Release/vita3k_libretro.dll"
-          "${CMAKE_BINARY_DIR}"
-  DEPENDS txk)
