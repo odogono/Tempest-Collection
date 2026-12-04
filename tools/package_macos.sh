@@ -32,7 +32,7 @@ DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.3}"
 APP_BUNDLE_ID="${APP_BUNDLE_ID:-io.github.odogono.TempestCollection}"
 if [ -z "${APP_VERSION:-}" ]; then
   if [ -f "$ROOT/VERSION" ]; then
-    APP_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+    APP_VERSION="$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip())' "$ROOT/VERSION")"
   else
     APP_VERSION="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v*' 2>/dev/null | sed 's/^v//' || true)"
   fi
@@ -44,6 +44,9 @@ fi
 if ! [[ "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
   echo "error: invalid APP_VERSION '$APP_VERSION' (expected numeric X.Y or X.Y.Z)" >&2
   exit 1
+fi
+if [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+  APP_VERSION="${APP_VERSION}.0"
 fi
 if ! [[ "$APP_BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
   echo "error: invalid APP_BUNDLE_ID '$APP_BUNDLE_ID' (expected reverse-DNS identifier, e.g. io.github.odogono.TempestCollection)" >&2
@@ -446,12 +449,14 @@ info = {
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": app_version,
     "CFBundleVersion": app_version,
+    "GCSupportsGameMode": True,
     "LSApplicationCategoryType": "public.app-category.arcade-games",
     "LSMinimumSystemVersion": effective_minos,
     "LSSupportsGameMode": True,
     "NSHighResolutionCapable": True,
     "NSHumanReadableCopyright": (
-        "Tempest Collection (GPL-2.0/3.0; see Contents/Resources/licences/). "
+        "Includes GPL-licensed components; see Contents/Resources/licences/ "
+        "for component licences and attribution. "
         "Original games © Atari / Llamasoft — not included."
     ),
 }
