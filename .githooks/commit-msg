@@ -1,0 +1,33 @@
+#!/bin/sh
+# Enforce the upstream Tempest Collection commit message style:
+#   <Area>: <plain-English summary>
+# Rejects Conventional Commits prefixes (feat:, fix:, chore:, docs:, etc.).
+
+msg_file="$1"
+subject=$(awk '!/^[[:space:]]*#/ && NF { print; exit }' "$msg_file")
+
+# Allow empty (git will abort on its own) and git-generated subjects.
+case "$subject" in
+    ""|"Merge "*|"Revert "*|"fixup! "*|"squash! "*|"amend! "*)
+        exit 0
+        ;;
+esac
+
+# Reject Conventional Commits style prefixes (with optional scope or !).
+if printf '%s\n' "$subject" | grep -qiE '^(feat|fix|chore|docs?|refactor|style|tests?|perf|ci|build|revert|spike)(\([^)]+\))?!?:'; then
+    echo "commit-msg: Conventional Commits prefixes (feat:, fix:, chore:, docs:, ...) are not used in this repo." >&2
+    echo "  Got:      $subject" >&2
+    echo "  Expected: <Area>: <plain-English summary>" >&2
+    echo "  Examples: T2K: ..., T3K: ..., T81: ..., TxK: ..., Launcher: ..., macOS: ..., AGENTS.md: ..." >&2
+    exit 1
+fi
+
+# Require "<Area>: <summary>".
+if ! printf '%s\n' "$subject" | grep -qE '^[A-Za-z0-9][^:]*:[[:space:]]+[^[:space:]]'; then
+    echo "commit-msg: commit subject must follow '<Area>: <plain-English summary>'." >&2
+    echo "  Got:      $subject" >&2
+    echo "  Examples: T2K: ..., T3K: ..., T81: ..., TxK: ..., Launcher: ..., macOS: ..., AGENTS.md: ..." >&2
+    exit 1
+fi
+
+exit 0
