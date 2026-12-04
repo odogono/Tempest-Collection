@@ -10,6 +10,6 @@ When `tools/package_macos.sh` signs with a non-`-` `CODESIGN_IDENTITY`, it autom
 
 ## Consequences
 
-- Both `dist/TempestCollection.app` (including the copy inside `.zip` and `.dmg`) and the `.dmg` carry their own stapled tickets and pass `xcrun stapler validate` and `spctl --assess` offline.
-- Any notarization failure (or non-`Developer ID Application` certificate pre-flight mismatch) fails before overwriting `$APP_OUT` or `$DMG_PATH`, and automatically prints `xcrun notarytool log <submission-id>` for diagnosis.
+- Both `dist/TempestCollection.app` (including the copy inside `.zip` and `.dmg`) and the `.dmg` carry their own stapled tickets so Gatekeeper (`spctl --assess` and offline Macs) can verify them offline, while `xcrun stapler validate` runs as an online release check against Apple's ticketing service during packaging.
+- Any notarization failure (including a DMG rejection after the `.app` was accepted) or non-`Developer ID Application` certificate pre-flight mismatch fails before overwriting `$APP_OUT`, `.zip`, or `.dmg`, and automatically prints `xcrun notarytool log <submission-id>` for diagnosis.
 - Default ad-hoc packaging (`CODESIGN_IDENTITY="-"`) remains completely offline with zero Apple account or network dependencies.

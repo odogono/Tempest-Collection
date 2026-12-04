@@ -109,7 +109,15 @@ if [ "$NOTARIZE" = "1" ]; then
   if [ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]; then
     NOTARY_AUTH_ARGS=(--keychain-profile "$NOTARY_KEYCHAIN_PROFILE")
     if [ -n "${NOTARY_KEYCHAIN:-}" ]; then
+      if [ ! -f "$NOTARY_KEYCHAIN" ]; then
+        echo "error: NOTARY_KEYCHAIN file does not exist: $NOTARY_KEYCHAIN" >&2
+        exit 1
+      fi
       NOTARY_AUTH_ARGS+=(--keychain "$NOTARY_KEYCHAIN")
+    fi
+    if ! xcrun notarytool history "${NOTARY_AUTH_ARGS[@]}" >/dev/null; then
+      echo "error: --notarize keychain profile '$NOTARY_KEYCHAIN_PROFILE' is missing or unavailable" >&2
+      exit 1
     fi
   elif [ -n "${NOTARY_KEY_PATH:-}" ] || [ -n "${NOTARY_KEY_ID:-}" ] || [ -n "${NOTARY_ISSUER_ID:-}" ]; then
     MISSING_ASC=()
@@ -938,7 +946,47 @@ if [ "$NOTARIZE" = "1" ]; then
   spctl --assess --type execute --verbose=4 "$STAGE_APP"
 fi
 
-# 10. Atomically swap verified staging bundle into final --out destination.
+# Build staged release archives from $STAGE_APP before publishing any outputs so a failed
+# DMG signing/notarization step leaves any previously published .app/.zip/.dmg intact.
+RELEASE_DATE="$(date +%Y-%m-%d)"
+ZIP_PATH=""
+ZIP_TMP=""
+if [ "$MAKE_ZIP" = "1" ]; then
+  ZIP_PATH="$(dirname "$APP_OUT")/TempestCollection-macos-arm64-${RELEASE_DATE}.zip"
+  ZIP_TMP="$STAGE_TMP/out.zip"
+  rm -f "$ZIP_TMP"
+  ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$ZIP_TMP"
+fi
+
+DMG_PATH=""
+DMG_TMP=""
+if [ "$MAKE_DMG" = "1" ]; then
+  DMG_PATH="$(dirname "$APP_OUT")/TempestCollection-macos-arm64-${RELEASE_DATE}.dmg"
+  DMG_STAGE="$STAGE_TMP/dmg_root"
+  DMG_TMP="$STAGE_TMP/out.dmg"
+  mkdir -p "$DMG_STAGE"
+  ditto "$STAGE_APP" "$DMG_STAGE/$(basename "$APP_OUT")"
+  ln -s /Applications "$DMG_STAGE/Applications"
+  cp "$STAGE_APP/Contents/Resources/README.txt" "$DMG_STAGE/README.txt"
+  hdiutil create -volname "Tempest Collection" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_TMP" >/dev/null
+  if [ "$CODESIGN_IDENTITY" != "-" ]; then
+    echo "== Signing $DMG_TMP (identity: '$CODESIGN_IDENTITY')"
+    codesign --force --sign "$CODESIGN_IDENTITY" --timestamp "$DMG_TMP"
+    codesign --verify --verbose=2 "$DMG_TMP"
+    DMG_SIGN_INFO="$(codesign -d --verbose=4 "$DMG_TMP" 2>&1)"
+    if ! grep -Eq '^Timestamp=' <<< "$DMG_SIGN_INFO"; then
+      echo "error: signed DMG is missing a sealed secure Timestamp: $DMG_TMP" >&2
+      exit 1
+    fi
+  fi
+  if [ "$NOTARIZE" = "1" ]; then
+    notarize_and_staple "$DMG_TMP" "$DMG_TMP" "dmg"
+    echo "== Assessing Gatekeeper policy on $DMG_TMP"
+    spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_TMP"
+  fi
+fi
+
+# 10. Atomically publish verified staging bundle and archives into final destination.
 if [ -d "$APP_OUT" ]; then
   BACKUP_APP="$STAGE_TMP/prev_backup.app"
   mv "$APP_OUT" "$BACKUP_APP"
@@ -956,37 +1004,12 @@ BUNDLE_SIZE="$(du -sh "$APP_OUT" | awk '{print $1}')"
 echo "OK: assembled $APP_OUT ($BUNDLE_SIZE, version $APP_VERSION, LSMinimumSystemVersion $EFFECTIVE_MINOS)"
 
 if [ "$MAKE_ZIP" = "1" ]; then
-  ZIP_PATH="$(dirname "$APP_OUT")/TempestCollection-macos-arm64-$(date +%Y-%m-%d).zip"
-  rm -f "$ZIP_PATH"
-  ditto -c -k --sequesterRsrc --keepParent "$APP_OUT" "$ZIP_PATH"
+  mv -f "$ZIP_TMP" "$ZIP_PATH"
   ZIP_SIZE="$(du -sh "$ZIP_PATH" | awk '{print $1}')"
   echo "OK: release zip $ZIP_PATH ($ZIP_SIZE)"
 fi
 
 if [ "$MAKE_DMG" = "1" ]; then
-  DMG_PATH="$(dirname "$APP_OUT")/TempestCollection-macos-arm64-$(date +%Y-%m-%d).dmg"
-  DMG_STAGE="$STAGE_TMP/dmg_root"
-  DMG_TMP="$STAGE_TMP/out.dmg"
-  mkdir -p "$DMG_STAGE"
-  ditto "$APP_OUT" "$DMG_STAGE/$(basename "$APP_OUT")"
-  ln -s /Applications "$DMG_STAGE/Applications"
-  cp "$APP_OUT/Contents/Resources/README.txt" "$DMG_STAGE/README.txt"
-  hdiutil create -volname "Tempest Collection" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_TMP" >/dev/null
-  if [ "$CODESIGN_IDENTITY" != "-" ]; then
-    echo "== Signing $DMG_TMP (identity: '$CODESIGN_IDENTITY')"
-    codesign --force --sign "$CODESIGN_IDENTITY" --timestamp "$DMG_TMP"
-    codesign --verify --verbose=2 "$DMG_TMP"
-    DMG_SIGN_INFO="$(codesign -d --verbose=4 "$DMG_TMP" 2>&1)"
-    if ! grep -Eq '^Timestamp=' <<< "$DMG_SIGN_INFO"; then
-      echo "error: signed DMG is missing a sealed secure Timestamp: $DMG_TMP" >&2
-      exit 1
-    fi
-  fi
-  if [ "$NOTARIZE" = "1" ]; then
-    notarize_and_staple "$DMG_TMP" "$DMG_TMP" "dmg"
-    echo "== Assessing Gatekeeper policy on $DMG_TMP"
-    spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_TMP"
-  fi
   mv -f "$DMG_TMP" "$DMG_PATH"
   DMG_SIZE="$(du -sh "$DMG_PATH" | awk '{print $1}')"
   echo "OK: release dmg $DMG_PATH ($DMG_SIZE)"

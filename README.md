@@ -233,10 +233,10 @@ dependencies required for the packaged app).
 6. **Developer ID signing and notarization (optional, for public releases):**
    - Passing any non-`-` `CODESIGN_IDENTITY` (e.g. `CODESIGN_IDENTITY="Developer ID Application: Name (TEAMID)"`)
      automatically enables Hardened Runtime (`--options runtime`) and secure timestamping (`--timestamp`) on every
-     nested `.dylib`, helper executable, `txk`, the outer `.app`, and the `.dmg`, without injecting
-     `disable-library-validation`.
-   - Store a `notarytool` keychain profile once:
-     `xcrun notarytool store-credentials "TempestNotary" --apple-id "..." --team-id "..." --password "..."`
+     nested `.dylib`, helper executable, `txk`, and the outer `.app` without injecting `disable-library-validation`,
+     and signs the `.dmg` with `--timestamp`.
+   - Store a `notarytool` keychain profile once (omitting `--password` so `notarytool` prompts securely):
+     `xcrun notarytool store-credentials "TempestNotary" --apple-id "..." --team-id "..."`
      (or use an App Store Connect API key via `NOTARY_KEY_PATH`, `NOTARY_KEY_ID`, and `NOTARY_ISSUER_ID`; optional
      `NOTARY_KEYCHAIN` selects a non-default keychain for `NOTARY_KEYCHAIN_PROFILE`).
    - Run `CODESIGN_IDENTITY="Developer ID Application: ..." NOTARY_KEYCHAIN_PROFILE="TempestNotary" bash tools/package_macos.sh --zip --dmg --notarize`

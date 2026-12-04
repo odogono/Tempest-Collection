@@ -96,6 +96,15 @@ if out="$(env -u NOTARY_KEYCHAIN_PROFILE -u NOTARY_KEYCHAIN \
 fi
 assert_contains "$out" "NOTARY_KEY_PATH file does not exist" "missing .p8 file error"
 
+if out="$(env -u NOTARY_KEYCHAIN -u NOTARY_KEY_PATH -u NOTARY_KEY_ID -u NOTARY_ISSUER_ID \
+  BUILD_DIR="$TMP_ROOT/empty_build" \
+  CODESIGN_IDENTITY="Developer ID Application: Test (TEAMID)" \
+  NOTARY_KEYCHAIN_PROFILE="__tempest_nonexistent_profile_$$__" \
+  bash "$PKG" --skip-build --notarize --out="$TMP_ROOT/pf5.app" 2>&1)"; then
+  fail "expected nonexistent NOTARY_KEYCHAIN_PROFILE to fail during preflight"
+fi
+assert_contains "$out" "keychain profile '__tempest_nonexistent_profile_$$__' is missing or unavailable" "nonexistent keychain profile preflight error"
+
 # ---------------------------------------------------------------------------
 # 2. Real offline ad-hoc packaging (--skip-build --zip --dmg)
 # ---------------------------------------------------------------------------
@@ -169,9 +178,23 @@ set -euo pipefail
 echo "xcrun $*" >> "$SHIM_LOG"
 tool="${1:-}"
 sub="${2:-}"
+if [ "$tool" = "notarytool" ] && [ "$sub" = "history" ]; then
+  if [ "${SHIM_HISTORY_RC:-0}" != "0" ]; then
+    echo "Error: No Keychain password item found for profile" >&2
+    exit "${SHIM_HISTORY_RC}"
+  fi
+  echo '{"submissionHistory":[]}'
+  exit 0
+fi
 if [ "$tool" = "notarytool" ] && [ "$sub" = "submit" ]; then
-  status="${SHIM_NOTARY_STATUS:-Accepted}"
-  sub_id="${SHIM_NOTARY_ID:-sub-12345}"
+  artifact="${3:-}"
+  if [[ "$artifact" == *.dmg ]] && [ -n "${SHIM_DMG_NOTARY_STATUS:-}" ]; then
+    status="$SHIM_DMG_NOTARY_STATUS"
+    sub_id="${SHIM_DMG_NOTARY_ID:-sub-dmg-999}"
+  else
+    status="${SHIM_NOTARY_STATUS:-Accepted}"
+    sub_id="${SHIM_NOTARY_ID:-sub-12345}"
+  fi
   printf '{"status":"%s","id":"%s","message":"Processing complete"}\n' "$status" "$sub_id"
   if [ "${SHIM_NOTARY_RC:-0}" != "0" ]; then
     exit "${SHIM_NOTARY_RC}"
@@ -203,6 +226,8 @@ chmod +x "$SHIM_DIR/spctl"
 echo "== Test 3: Shimmed Developer ID + --notarize --zip --dmg (keychain profile)"
 NOTARY_DIR="$TMP_ROOT/notary_kc"
 mkdir -p "$NOTARY_DIR"
+FAKE_KEYCHAIN="$TMP_ROOT/ci.keychain-db"
+: > "$FAKE_KEYCHAIN"
 TRACE3="$TMP_ROOT/trace3.log"
 : > "$TRACE3"
 PATH="$SHIM_DIR:$PATH" \
@@ -210,13 +235,14 @@ PATH="$SHIM_DIR:$PATH" \
   env "${COMMON_ENV[@]}" \
   CODESIGN_IDENTITY="Developer ID Application: Test (TEAMID)" \
   NOTARY_KEYCHAIN_PROFILE="TempestProfile" \
-  NOTARY_KEYCHAIN="/tmp/ci.keychain-db" \
+  NOTARY_KEYCHAIN="$FAKE_KEYCHAIN" \
   bash "$PKG" --skip-build --zip --dmg --notarize --out="$NOTARY_DIR/TempestCollection.app" >/dev/null
 
 TRACE3_TXT="$(cat "$TRACE3")"
 assert_contains "$TRACE3_TXT" "codesign --force --sign Developer ID Application: Test (TEAMID) --options runtime --timestamp" "non-adhoc signing adds --options runtime --timestamp"
+assert_contains "$TRACE3_TXT" "xcrun notarytool history --keychain-profile TempestProfile --keychain $FAKE_KEYCHAIN" "preflight checks keychain profile via notarytool history"
 assert_contains "$TRACE3_TXT" "xcrun notarytool submit" "notarytool submit invoked"
-assert_contains "$TRACE3_TXT" "--keychain-profile TempestProfile --keychain /tmp/ci.keychain-db --wait --output-format json" "keychain profile + custom keychain passed"
+assert_contains "$TRACE3_TXT" "--keychain-profile TempestProfile --keychain $FAKE_KEYCHAIN --wait --output-format json" "keychain profile + custom keychain passed"
 assert_contains "$TRACE3_TXT" "xcrun stapler staple" "stapler staple invoked"
 assert_contains "$TRACE3_TXT" "xcrun stapler validate" "stapler validate invoked"
 assert_contains "$TRACE3_TXT" "spctl --assess --type execute --verbose=4" "spctl assess executed for .app"
@@ -329,5 +355,38 @@ fi
 assert_contains "$out" "Mock notary rejection detail" "notarytool log output printed on rejection"
 assert_contains "$(cat "$TRACE6")" "xcrun notarytool log sub-bad-999 --keychain-profile TempestProfile" "notarytool log called with submission ID"
 assert_contains "$(cat "$REJ_APP/Contents/Info.plist")" "SENTINEL_EXISTING_GOOD" "existing APP_OUT preserved when notarization fails"
+
+# ---------------------------------------------------------------------------
+# 7. App accepted, DMG rejected preserves pre-existing .app, .zip, and .dmg
+# ---------------------------------------------------------------------------
+echo "== Test 7: DMG notarization rejection preserves previous .app, .zip, and .dmg"
+DMG_REJ_DIR="$TMP_ROOT/dmg_rej"
+DMG_REJ_APP="$DMG_REJ_DIR/TempestCollection.app"
+TODAY="$(date +%Y-%m-%d)"
+DMG_REJ_ZIP="$DMG_REJ_DIR/TempestCollection-macos-arm64-${TODAY}.zip"
+DMG_REJ_DMG="$DMG_REJ_DIR/TempestCollection-macos-arm64-${TODAY}.dmg"
+mkdir -p "$DMG_REJ_APP/Contents"
+echo "SENTINEL_PREV_APP" > "$DMG_REJ_APP/Contents/Info.plist"
+echo "SENTINEL_PREV_ZIP" > "$DMG_REJ_ZIP"
+echo "SENTINEL_PREV_DMG" > "$DMG_REJ_DMG"
+TRACE7="$TMP_ROOT/trace7.log"
+: > "$TRACE7"
+if out="$(PATH="$SHIM_DIR:$PATH" \
+  SHIM_LOG="$TRACE7" \
+  SHIM_NOTARY_STATUS="Accepted" \
+  SHIM_NOTARY_ID="sub-app-ok-1" \
+  SHIM_DMG_NOTARY_STATUS="Invalid" \
+  SHIM_DMG_NOTARY_ID="sub-dmg-bad-2" \
+  env "${COMMON_ENV[@]}" \
+  CODESIGN_IDENTITY="Developer ID Application: Test (TEAMID)" \
+  NOTARY_KEYCHAIN_PROFILE="TempestProfile" \
+  bash "$PKG" --skip-build --zip --dmg --notarize --out="$DMG_REJ_APP" 2>&1)"; then
+  fail "expected DMG Invalid notarization status to fail"
+fi
+assert_contains "$out" "Mock notary rejection detail" "DMG rejection fetches notarytool log"
+assert_contains "$(cat "$TRACE7")" "xcrun notarytool log sub-dmg-bad-2 --keychain-profile TempestProfile" "notarytool log called with DMG submission ID"
+assert_contains "$(cat "$DMG_REJ_APP/Contents/Info.plist")" "SENTINEL_PREV_APP" "previous .app preserved when DMG notarization fails"
+assert_contains "$(cat "$DMG_REJ_ZIP")" "SENTINEL_PREV_ZIP" "previous .zip preserved when DMG notarization fails"
+assert_contains "$(cat "$DMG_REJ_DMG")" "SENTINEL_PREV_DMG" "previous .dmg preserved when DMG notarization fails"
 
 echo "PASS: all macOS packaging signing and notarization tests passed"
