@@ -883,7 +883,7 @@ void TerminateChildProcess(SDL_Process* proc) {
     }
     if (!SDL_WaitProcess(proc, false, nullptr)) {
       SDL_KillProcess(proc, true);
-      for (int i = 0; i < 4 && !SDL_WaitProcess(proc, true, nullptr); ++i) {}
+      SDL_WaitProcess(proc, true, nullptr);
     }
   }
   SDL_DestroyProcess(proc);

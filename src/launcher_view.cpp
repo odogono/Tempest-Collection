@@ -236,6 +236,9 @@ void Glow(float x0, float y0, float x1, float y1, float width, Col c, float a, f
 
 // Pixel text (pixfont); unit = one font pixel.
 float TextWidth(const std::string& s, float unit) { return pixfont::TextWidth(s, unit); }
+float FitUnit(const std::string& s, float size, float width) {
+  return std::min(size, width / std::max(1.f, float(s.size()) * 6.f));
+}
 void Text(const std::string& str, float x, float y, float unit, Col c, float a, int align = 0, float glow = 1.f) {
   pixfont::Text(g_ren, str, x, y, unit, {c.r, c.g, c.b}, a, align, glow);
 }
@@ -639,14 +642,12 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
     const float hu = u * 0.7f;
     ty = std::min(ty, h * 0.94f - float(e.help.size()) * hu * 11.f / 0.7f * 0.7f - u * 2);
     for (const std::string& line : e.help) {
-      const float fit = std::min(hu, w * 0.94f / std::max(1.f, float(line.size()) * 6.f));
-      Text(line, w / 2, ty, fit, {1, 190 / 255.f, 110 / 255.f}, show, 0, 0.6f);
+      Text(line, w / 2, ty, FitUnit(line, hu, w * 0.94f), {1, 190 / 255.f, 110 / 255.f}, show, 0, 0.6f);
       ty += hu * 11.f;
     }
   }
   if (!message.empty()) {
-    const float mu = std::min(u * 0.8f, w * 0.94f / std::max(1.f, float(message.size()) * 6.f));
-    Text(message, w / 2, ty + u * 2, mu, {1, 1, 0.3f}, 1);
+    Text(message, w / 2, ty + u * 2, FitUnit(message, u * 0.8f, w * 0.94f), {1, 1, 0.3f}, 1);
   }
 
   // header, position dots, hints
@@ -701,9 +702,7 @@ void DrawPrompt(SDL_Renderer* ren, int i, const std::string& title, const std::v
   Glow(x + pw, y + ph, x, y + ph, lw, ac, 0.9f, 6);
   Glow(x, y + ph, x, y, lw, ac, 0.9f, 6);
   // each line as big as fits the panel (up to the normal size)
-  auto fit = [&](const std::string& s, float size) {
-    return std::min(size, (pw - u * 16) / std::max(1.f, float(s.size()) * 6.f));
-  };
+  auto fit = [&](const std::string& s, float size) { return FitUnit(s, size, pw - u * 16); };
   float ty = y + ph * 0.12f;
   Text(title, w / 2, ty, fit(title, u * 1.3f), ac, 1, 0, 1.2f);
   ty += u * 1.3f * 7 + u * 9;
@@ -745,12 +744,9 @@ void DrawMore(SDL_Renderer* ren, int sel, double dt_in, const std::string& messa
   sel = std::clamp(sel, 0, n - 1);
   Fill(0, 0, w, h, {3 / 255.f, 2 / 255.f, 10 / 255.f}, 0.97f);
   BgMore(float(g_time) * 0.6f, 0.6f);
-  auto fit = [&](const std::string& s, float size, float width) {
-    return std::min(size, width / std::max(1.f, float(s.size()) * 6.f));
-  };
   // the heading
   const std::string h1 = "IF YOU LIKE THIS, YOU SHOULD TRY THESE", h2 = "OTHER EXCELLENT LLAMASOFT GAMES:";
-  const float hu = fit(h1, u * 1.2f, w * 0.94f);
+  const float hu = FitUnit(h1, u * 1.2f, w * 0.94f);
   Text(h1, w / 2, h * 0.04f, hu, magenta, 1, 0, 1.2f);
   Text(h2, w / 2, h * 0.04f + hu * 11, hu, magenta, 1, 0, 1.2f);
   // the rows: the wide picture, then the title, its line and (selected) what A does
@@ -769,7 +765,7 @@ void DrawMore(SDL_Renderer* ren, int sel, double dt_in, const std::string& messa
     const float y = top + row_y(i) - g_more_scroll;
     if (g_more_ours >= 0 && i == g_more_ours) {
       const std::string lab = "FREE ON GITHUB - OUR OTHER COLLECTIONS AND MORE";
-      Text(lab, w / 2, y - label_h + u * 5, fit(lab, u * 0.95f, cw), {120 / 255.f, 200 / 255.f, 1}, 1, 0, 0.8f);
+      Text(lab, w / 2, y - label_h + u * 5, FitUnit(lab, u * 0.95f, cw), {120 / 255.f, 200 / 255.f, 1}, 1, 0, 0.8f);
     }
     if (y > bottom || y + rh < top) continue;
     const MoreItem& m = g_more[i];
@@ -783,16 +779,16 @@ void DrawMore(SDL_Renderer* ren, int sel, double dt_in, const std::string& messa
     }
     if (g_more_art[i]) Sprite(g_more_art[i], x0, ay, aw, ah, {1, 1, 1}, on ? 1.f : 0.7f);
     else Fill(x0, ay, aw, ah, {0.15f, 0.15f, 0.2f}, 1);
-    const float tu = fit(m.title, u * 1.3f, tw);
+    const float tu = FitUnit(m.title, u * 1.3f, tw);
     float ty = y + rh * 0.24f;
     Text(m.title, tx, ty, tu, on ? ac : Col{1, 1, 1}, on ? 1.f : 0.8f, -1, on ? 1.2f : 0.5f);
     ty += tu * 7 + u * 6;
-    Text(m.line, tx, ty, fit(m.line, u * 0.85f, tw), dim, on ? 1.f : 0.7f, -1, 0.3f);
+    Text(m.line, tx, ty, FitUnit(m.line, u * 0.85f, tw), dim, on ? 1.f : 0.7f, -1, 0.3f);
     ty += u * 0.85f * 7 + u * 6;
-    if (on) Text("A  " + m.open, tx, ty, fit("A  " + m.open, u * 0.85f, tw), {120 / 255.f, 200 / 255.f, 1}, 1, -1, 0.5f);
+    if (on) Text("A  " + m.open, tx, ty, FitUnit("A  " + m.open, u * 0.85f, tw), {120 / 255.f, 200 / 255.f, 1}, 1, -1, 0.5f);
   }
   SDL_SetRenderClipRect(ren, nullptr);
-  if (!message.empty()) Text(message, w / 2, h - h * 0.075f, fit(message, u * 0.8f, w * 0.94f), {1, 1, 0.3f}, 1);
+  if (!message.empty()) Text(message, w / 2, h - h * 0.075f, FitUnit(message, u * 0.8f, w * 0.94f), {1, 1, 0.3f}, 1);
   Text("^ v  CHOOSE     A  OPEN THE PAGE     B  BACK", w / 2, h - h * 0.04f, u * 0.8f, {120 / 255.f, 200 / 255.f, 1}, 0.8f);
 }
 

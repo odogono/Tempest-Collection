@@ -49,10 +49,22 @@ std::string ReadText(const fs::path& p) {
 
 struct RunResult {
   int exit_code = -1;
+  bool timed_out = false;
   std::string stderr_text;
 };
 
-RunResult RunProcess(const std::vector<std::string>& argv, const std::vector<std::pair<std::string, std::string>>& env) {
+SDL_Environment* CreateCleanChildEnv(const std::vector<std::pair<std::string, std::string>>& env) {
+  SDL_Environment* child_env = SDL_CreateEnvironment(true);
+  // Clear launcher test vars so outer environment cannot leak in.
+  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_DRY_URL");
+  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_ROOT");
+  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_NOT_RUNNING");
+  for (const auto& [k, v] : env) SDL_SetEnvironmentVariable(child_env, k.c_str(), v.c_str(), true);
+  return child_env;
+}
+
+RunResult RunProcess(const std::vector<std::string>& argv, const std::vector<std::pair<std::string, std::string>>& env,
+                     int timeout_sec = 15) {
   RunResult res;
   SDL_PropertiesID props = SDL_CreateProperties();
   std::vector<const char*> cargs;
@@ -63,12 +75,7 @@ RunResult RunProcess(const std::vector<std::string>& argv, const std::vector<std
   SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
   SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
 
-  SDL_Environment* child_env = SDL_CreateEnvironment(true);
-  // Clear launcher test vars so outer environment cannot leak in.
-  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_DRY_URL");
-  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_ROOT");
-  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_NOT_RUNNING");
-  for (const auto& [k, v] : env) SDL_SetEnvironmentVariable(child_env, k.c_str(), v.c_str(), true);
+  SDL_Environment* child_env = CreateCleanChildEnv(env);
   SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, child_env);
 
   SDL_Process* proc = SDL_CreateProcessWithProperties(props);
@@ -76,14 +83,51 @@ RunResult RunProcess(const std::vector<std::string>& argv, const std::vector<std
   SDL_DestroyEnvironment(child_env);
   if (!proc) return res;
 
-  size_t sz = 0;
+  SDL_IOStream* out = SDL_GetProcessOutput(proc);
+  auto drain = [&] {
+    if (!out) return;
+    char buf[1024];
+    for (;;) {
+      const size_t n = SDL_ReadIO(out, buf, sizeof buf);
+      if (n > 0) {
+        res.stderr_text.append(buf, n);
+        continue;
+      }
+      break;
+    }
+  };
+
   int code = -1;
-  if (void* out = SDL_ReadProcess(proc, &sz, &code)) {
-    res.stderr_text.assign(static_cast<const char*>(out), sz);
-    SDL_free(out);
+  bool exited = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
+  while (std::chrono::steady_clock::now() < deadline) {
+    drain();
+    if (SDL_WaitProcess(proc, false, &code)) {
+      exited = true;
+      break;
+    }
+    SDL_Delay(20);
   }
+  if (!exited) {
+    res.timed_out = true;
+    SDL_KillProcess(proc, false);
+    const auto grace = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < grace) {
+      drain();
+      if (SDL_WaitProcess(proc, false, &code)) {
+        exited = true;
+        break;
+      }
+      SDL_Delay(20);
+    }
+    if (!exited) {
+      SDL_KillProcess(proc, true);
+      SDL_WaitProcess(proc, true, &code);
+    }
+  }
+  drain();
   SDL_DestroyProcess(proc);
-  res.exit_code = code;
+  res.exit_code = (!res.timed_out && exited) ? code : -1;
   return res;
 }
 
@@ -244,7 +288,30 @@ int main(int argc, char** argv) {
   Check(fs::exists(shot_fail_log) && ValidLitBmp(shot_fail_log),
         "launcher rendered non-zero exit message cleanly");
 
-  // 5b. Non-zero child exit with a pre-existing stale log does not point to the stale log
+  // 5b. Non-zero child exit with a fresh run log under $HOME -> ~-shortened path
+  const fs::path ud_home = tmp.path / "ud_home";
+  const fs::path shot_fail_home = tmp.path / "shot_fail_home.bmp";
+  WriteText(stub_t81,
+            "#!/bin/sh\n"
+            "mkdir -p \"" +
+                (ud_home / "logs").string() +
+                "\"\n"
+                "printf 'boom\\n' > \"" +
+                (ud_home / "logs" / "t81.log").string() +
+                "\"\n"
+                "exit 42\n");
+  chmod(stub_t81.c_str(), 0755);
+  const RunResult fail_home_log = RunProcess(
+      {staged_launcher.string(), "--userdata=" + ud_home.string(), "--winsize=640x360", "--autostart=0",
+       "--shot=" + shot_fail_home.string()},
+      {{"HOME", tmp.path.string()}});
+  Check(fail_home_log.exit_code == 0, "non-zero child exit with $HOME log returns cleanly to launcher");
+  Check(fail_home_log.stderr_text.find("t81 exited with code 42 - see ~/ud_home/logs/t81.log") != std::string::npos,
+        "non-zero child exit shortens $HOME prefix to ~ in log hint");
+  Check(fs::exists(shot_fail_home) && ValidLitBmp(shot_fail_home),
+        "launcher rendered ~-shortened log hint cleanly");
+
+  // 5c. Non-zero child exit with a pre-existing stale log does not point to the stale log
   const fs::path ud_stale = tmp.path / "ud_stale";
   WriteText(ud_stale / "logs" / "t81.log", "old run log\n");
   WriteText(stub_t81, "#!/bin/sh\nexit 7\n");
@@ -258,7 +325,7 @@ int main(int argc, char** argv) {
   Check(fail_stale_log.stderr_text.find("t81 exited with code 7 (no run log written)") != std::string::npos,
         "stale log is not attributed to a child that wrote no run log");
 
-  // 5c. Signal-terminated child (SIGKILL, e.g. entitlement crash) reports signal number
+  // 5d. Signal-terminated child (SIGKILL, e.g. entitlement crash) reports signal number
   const fs::path ud_sig = tmp.path / "ud_sig";
   WriteText(stub_t81, "#!/bin/sh\nkill -KILL $$\n");
   chmod(stub_t81.c_str(), 0755);
@@ -295,8 +362,11 @@ int main(int argc, char** argv) {
     cargs.push_back(nullptr);
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(cargs.data()));
+    SDL_Environment* child_env = CreateCleanChildEnv({});
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, child_env);
     SDL_Process* launcher_proc = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
+    SDL_DestroyEnvironment(child_env);
     Check(launcher_proc != nullptr, "spawned launcher for quit-cleanup test");
     pid_t child_pid = 0;
     if (launcher_proc) {
