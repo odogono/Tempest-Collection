@@ -42,6 +42,7 @@
 #include "app_icon.h"
 #include "controls.h"
 #include "fullscreen_util.h"
+#include "macos_dock_identity.h"
 #include "pads.h"
 #include "crt.h"
 #include "lr_host.h"
@@ -266,10 +267,12 @@ int main(int argc, char** argv) {
     for (auto& s : *v) s.path = fs::absolute(s.path).string();
 
   fullscreen_util::ConfigureMacFullscreenHints();
+  macos_dock::ConfigureChildBeforeInit(from_launcher);
   if (!SDL_Init(SDL_INIT_VIDEO | (headless ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
+  if (!headless) macos_dock::ConfigureChildAfterInit();
   const path_util::AppPaths app = path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
   const fs::path& base = app.resources_dir;
   const bool userdata_given = !userdata.empty();
@@ -402,6 +405,7 @@ int main(int argc, char** argv) {
   if (!crt::Init(ren)) std::fprintf(stderr, "crt: unavailable on renderer %s\n", SDL_GetRendererName(ren));
   SDL_Texture* crt_scene = nullptr;   // the picture before the CRT shader (window-sized)
   if (settings::Num("fullscreen", 1) != 0 && win_w <= 0) SDL_SetWindowFullscreen(win, true);
+  macos_dock::ScopedChildWindow dock_window(win);
   SDL_SetRenderVSync(ren, settings::Num("vsync", 1) != 0 ? 1 : 0);
   SDL_HideCursor();
   SDL_Texture* tex = nullptr;
@@ -450,7 +454,10 @@ int main(int argc, char** argv) {
   while (running) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_EVENT_QUIT) running = false;
+      if (e.type == SDL_EVENT_QUIT) {
+        macos_dock::OnChildQuit();
+        running = false;
+      }
       else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !menu::IsOpen()) menu::Open();
       else if (fullscreen_util::IsFullscreenToggleKey(e))
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -645,6 +652,7 @@ int main(int argc, char** argv) {
   if (crt_scene) SDL_DestroyTexture(crt_scene);
   crt::Shutdown();
   SDL_DestroyRenderer(ren);
+  dock_window.Reset();
   SDL_DestroyWindow(win);
   SDL_Quit();
   return 0;

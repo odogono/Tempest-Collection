@@ -54,6 +54,7 @@
 
 #include "app_icon.h"
 #include "fullscreen_util.h"
+#include "macos_dock_identity.h"
 #include "launcher_sound.h"
 #include "launcher_util.h"
 #include "launcher_view.h"
@@ -1203,6 +1204,7 @@ int main(int argc, char** argv) {
   }
   SDL_SetRenderVSync(ren, 1);
   if (win_w <= 0 && win_h <= 0 && settings::Num("fullscreen", 1) != 0) SDL_SetWindowFullscreen(win, true);
+  macos_dock::InstallLauncherForwarder();
   if ((SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0) SDL_HideCursor();   // pad / keyboard only
   auto handle_window_focus = [](const SDL_Event& e) {
     if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
@@ -1458,6 +1460,9 @@ int main(int argc, char** argv) {
     child_name = g.target;
     child_log_path = log_path;
     child_log_before = log_before;
+    const int child_pid =
+        static_cast<int>(SDL_GetNumberProperty(SDL_GetProcessProperties(child_proc), SDL_PROP_PROCESS_PID_NUMBER, 0));
+    macos_dock::SetLauncherActiveChild(child_pid);
 #endif
   };
   // ---- Steam: add the collection (Y) / its library art ----
@@ -1942,6 +1947,7 @@ int main(int argc, char** argv) {
     if (child_proc) {   // a game is running on top: wait for it, then restore focus to the launcher
       int exit_code = 0;
       if (SDL_WaitProcess(child_proc, false, &exit_code)) {
+        macos_dock::SetLauncherActiveChild(0);
         SDL_DestroyProcess(child_proc);
         child_proc = nullptr;
         starting.clear();
@@ -1970,7 +1976,12 @@ int main(int argc, char** argv) {
       SDL_Event e;
       while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT) running = false;
-        else if (handle_window_focus(e)) {}
+        else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+          handle_window_focus(e);
+          if (child_proc) macos_dock::ForwardActivationToActiveChild();
+        } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+          if (child_proc) macos_dock::ForwardActivationToActiveChild();
+        } else if (handle_window_focus(e)) {}
         else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
       }
       continue;
@@ -2292,6 +2303,7 @@ int main(int argc, char** argv) {
   if (child) CloseHandle(child);
 #else
   if (child_proc) {
+    macos_dock::SetLauncherActiveChild(0);
     TerminateChildProcess(child_proc);
     child_proc = nullptr;
   }

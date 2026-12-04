@@ -19,6 +19,7 @@
 #include "../t3k_scores.h"
 #include "../crt.h"
 #include "../fullscreen_util.h"
+#include "../macos_dock_identity.h"
 #include "../pixfont.h"
 #include <filesystem>
 namespace tempest_native {
@@ -374,7 +375,7 @@ private:
                 if(event.type==SDL_EVENT_KEY_DOWN&&!event.key.repeat){if(event.key.scancode==SDL_SCANCODE_F5)settings::Reload();
                     if(event.key.scancode==SDL_SCANCODE_F4)settings::Save("show_rates",settings::Num("show_rates",0)==0?"1":"0");
                     if(event.key.scancode==SDL_SCANCODE_F7)settings::Save("native_view",settings::Num("native_view",1)==0?"1":"0");}
-                if(event.type==SDL_EVENT_QUIT)quit_=true;
+                if(event.type==SDL_EVENT_QUIT){macos_dock::OnChildQuit();quit_=true;}
                 if(event.type==SDL_EVENT_KEY_DOWN&&!event.key.repeat&&event.key.scancode==SDL_SCANCODE_ESCAPE){if(menu::IsOpen())menu::Close();else menu::Open();}
                 if(event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN&&(event.gbutton.button==SDL_GAMEPAD_BUTTON_GUIDE||event.gbutton.button==SDL_GAMEPAD_BUTTON_BACK)){if(menu::IsOpen())menu::Close();else menu::Open();}
                 if(event.type==SDL_EVENT_WINDOW_FOCUS_LOST&&!check_&&!collection.menuTest)menu::Open();
@@ -388,7 +389,7 @@ private:
                 auto start=SDL_GetTicksNS();pauseStart_=start;SDL_SetWindowRelativeMouseMode(window_,false);SDL_PauseAudioStreamDevice(device_);
                 bool waitRelease=true;menu::Update({},SDL_GetTicksNS());
                 while(menu::IsOpen()&&!quit_){
-                    while(SDL_PollEvent(&event)){pads::HandleEvent(event);if(event.type==SDL_EVENT_QUIT)quit_=true;
+                    while(SDL_PollEvent(&event)){pads::HandleEvent(event);if(event.type==SDL_EVENT_QUIT){macos_dock::OnChildQuit();quit_=true;}
                         if(event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN&&event.gbutton.button==SDL_GAMEPAD_BUTTON_GUIDE)menu::Close();
                         if(fullscreen_util::IsFullscreenToggleKey(event))toggle_fullscreen();
                     }pad_=pads::Current();
