@@ -2,11 +2,15 @@
 #pragma once
 
 #include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -17,6 +21,140 @@ inline std::filesystem::path CleanDir(const std::filesystem::path& p) {
   if (p.empty()) return p;
   if (p.filename().empty() && p.has_parent_path()) return p.parent_path();
   return p;
+}
+
+inline std::filesystem::path Utf8Path(const std::string& s) {
+  return std::filesystem::path(reinterpret_cast<const char8_t*>(s.c_str()));
+}
+
+inline std::string PathUtf8(const std::filesystem::path& p) {
+  const std::u8string u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+
+inline std::string Lower(std::string s) {
+  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+// Parent folder of SDL_GetBasePath() (which ends with a trailing separator on both Windows and macOS).
+inline std::filesystem::path BaseParent(const std::filesystem::path& base) {
+  return base.filename().empty() ? base.parent_path().parent_path() : base.parent_path();
+}
+
+// Path of the running executable (empty on platforms where not queried).
+inline std::filesystem::path CurrentExecutablePath() {
+#ifdef __APPLE__
+  uint32_t sz = 0;
+  _NSGetExecutablePath(nullptr, &sz);
+  if (sz > 1) {
+    std::string buf(sz, '\0');
+    if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
+      std::filesystem::path p = Utf8Path(std::string(buf.c_str()));
+      std::error_code ec;
+      const std::filesystem::path canon = std::filesystem::weakly_canonical(p, ec);
+      return ec ? p : canon;
+    }
+  }
+#elif defined(__linux__)
+  std::error_code ec;
+  const std::filesystem::path p = std::filesystem::read_symlink("/proc/self/exe", ec);
+  if (!ec) return p;
+#endif
+  return {};
+}
+
+// If `dir` is *.app/Contents/MacOS or *.app/Contents/Resources (trailing slash tolerated), return the *.app root.
+inline std::filesystem::path MacAppBundleRootFromDir(const std::filesystem::path& dir) {
+  const std::filesystem::path d = CleanDir(dir);
+  const std::string leaf = d.filename().string();
+  if (leaf != "MacOS" && leaf != "Resources") return {};
+  const std::filesystem::path contents = d.parent_path();
+  if (contents.filename().string() != "Contents") return {};
+  const std::filesystem::path bundle = contents.parent_path();
+  if (Lower(bundle.extension().string()) != ".app") return {};
+  return bundle;
+}
+
+// If `exe_path` is *.app/Contents/MacOS/<binary>, return the *.app bundle root; otherwise empty.
+inline std::filesystem::path MacAppBundleRoot(const std::filesystem::path& exe_path) {
+  if (exe_path.empty()) return {};
+  const std::filesystem::path parent = exe_path.parent_path();
+  if (parent.filename().string() != "MacOS") return {};
+  return MacAppBundleRootFromDir(parent);
+}
+
+// Default macOS Application Support folder for Tempest Collection (~/Library/Application Support/TempestCollection).
+inline std::filesystem::path MacAppSupportDir(const std::string& home_override = {}) {
+  std::string home = home_override;
+  if (home.empty()) {
+    if (const char* env = std::getenv("HOME"); env && *env) home = env;
+  }
+  if (home.empty()) return {};
+  return Utf8Path(home) / "Library" / "Application Support" / "TempestCollection";
+}
+
+// Resolved runtime directories for both macOS .app bundles and portable build/ layouts (ADR 0004).
+struct AppPaths {
+  bool is_bundle = false;
+  std::filesystem::path bundle_root;       // *.app when bundled, empty otherwise
+  std::filesystem::path exe_path;          // full executable path when known
+  std::filesystem::path exe_dir;           // Contents/MacOS/ when bundled, else build/
+  std::filesystem::path resources_dir;     // Contents/Resources/ when bundled, else build/
+  std::filesystem::path userdata_dir;      // Application Support/.../userdata when bundled, else <base>/userdata
+  std::filesystem::path default_game_dir;  // Application Support/.../game when bundled, else <base>/game
+  std::vector<std::filesystem::path> game_dirs;  // ordered folders searched for game files
+};
+
+inline void PushUniqueDir(std::vector<std::filesystem::path>& out, const std::filesystem::path& p) {
+  if (p.empty()) return;
+  const std::filesystem::path clean = CleanDir(p);
+  for (const auto& existing : out)
+    if (existing == clean) return;
+  out.push_back(clean);
+}
+
+inline AppPaths ResolveAppPaths(const std::filesystem::path& exe_path, const std::filesystem::path& base_path,
+                                const std::filesystem::path& cwd = {}, const std::string& home_override = {}) {
+  AppPaths r;
+  r.exe_path = exe_path;
+  const std::filesystem::path base_dir = CleanDir(base_path);
+  r.exe_dir = !exe_path.empty() ? CleanDir(exe_path.parent_path()) : base_dir;
+  r.resources_dir = !base_dir.empty() ? base_dir : r.exe_dir;
+
+  r.bundle_root = MacAppBundleRoot(exe_path);
+  if (r.bundle_root.empty()) r.bundle_root = MacAppBundleRootFromDir(r.resources_dir);
+  r.is_bundle = !r.bundle_root.empty();
+
+  if (r.is_bundle) {
+    if (r.exe_dir.empty() || r.exe_dir == r.resources_dir) r.exe_dir = r.bundle_root / "Contents" / "MacOS";
+    const std::filesystem::path app_support = MacAppSupportDir(home_override);
+    const std::filesystem::path beside_bundle = r.bundle_root.parent_path();
+    const std::filesystem::path data_root = !app_support.empty() ? app_support : beside_bundle;
+    r.userdata_dir = data_root / "userdata";
+    r.default_game_dir = data_root / "game";
+    // Portable <dir-containing-.app>/game first, then ~/Library/Application Support/TempestCollection/game.
+    PushUniqueDir(r.game_dirs, beside_bundle / "game");
+    PushUniqueDir(r.game_dirs, r.default_game_dir);
+    // If launched from a non-root CLI working directory, also probe cwd/game (Finder launches with cwd = "/").
+    if (!cwd.empty() && CleanDir(cwd) != std::filesystem::path("/")) PushUniqueDir(r.game_dirs, CleanDir(cwd) / "game");
+  } else {
+    const std::filesystem::path parent = r.resources_dir.parent_path();
+    r.userdata_dir = r.resources_dir / "userdata";
+    r.default_game_dir = r.resources_dir / "game";
+    PushUniqueDir(r.game_dirs, r.resources_dir);
+    PushUniqueDir(r.game_dirs, r.resources_dir / "game");
+    PushUniqueDir(r.game_dirs, parent);
+    PushUniqueDir(r.game_dirs, parent / "game");
+  }
+  return r;
+}
+
+inline AppPaths ResolveCurrentAppPaths(const char* sdl_base_path, const std::string& home_override = {}) {
+  std::error_code ec;
+  const std::filesystem::path cwd = std::filesystem::current_path(ec);
+  const std::filesystem::path base = (sdl_base_path && *sdl_base_path) ? Utf8Path(sdl_base_path) : cwd;
+  return ResolveAppPaths(CurrentExecutablePath(), base, ec ? std::filesystem::path{} : cwd, home_override);
 }
 
 inline std::string SharedLibraryName(const std::string& stem) {
@@ -72,7 +210,8 @@ inline std::filesystem::path ResolveSystemDir(const std::string& explicit_dir, c
   std::filesystem::create_directories(candidate, ec);
   if (!ec && std::filesystem::is_directory(candidate, ec)) return candidate;
 #else
-  if (!userdata_given) {
+  // Never create system/ inside a macOS .app bundle (Contents/Resources or Contents/MacOS).
+  if (!userdata_given && MacAppBundleRootFromDir(base).empty()) {
     const std::filesystem::path candidate = CleanDir(base) / "system";
     std::filesystem::create_directories(candidate, ec);
     if (!ec && ::access(candidate.c_str(), W_OK) == 0) return candidate;
@@ -85,7 +224,18 @@ inline std::filesystem::path ResolveSystemDir(const std::string& explicit_dir, c
 
 inline std::vector<std::filesystem::path> GameSearchDirs(const std::filesystem::path& base,
                                                          const std::filesystem::path& cwd,
-                                                         const char* roms_subdir) {
+                                                         const char* roms_subdir,
+                                                         const std::filesystem::path& exe_path = {},
+                                                         const std::string& home_override = {}) {
+  const AppPaths app = ResolveAppPaths(exe_path, base, cwd, home_override);
+  if (app.is_bundle) {
+    std::vector<std::filesystem::path> out = app.game_dirs;
+    if (!cwd.empty() && CleanDir(cwd) != std::filesystem::path("/")) {
+      PushUniqueDir(out, CleanDir(cwd));
+      PushUniqueDir(out, CleanDir(cwd) / "roms" / roms_subdir);
+    }
+    return out;
+  }
   const std::filesystem::path base_dir = CleanDir(base);
   const std::filesystem::path parent = base_dir.parent_path();
   return {
@@ -98,25 +248,6 @@ inline std::vector<std::filesystem::path> GameSearchDirs(const std::filesystem::
       parent / "game",
       parent / "roms" / roms_subdir,
   };
-}
-
-inline std::filesystem::path Utf8Path(const std::string& s) {
-  return std::filesystem::path(reinterpret_cast<const char8_t*>(s.c_str()));
-}
-
-inline std::string PathUtf8(const std::filesystem::path& p) {
-  const std::u8string u = p.u8string();
-  return std::string(u.begin(), u.end());
-}
-
-inline std::string Lower(std::string s) {
-  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
-
-// Parent folder of SDL_GetBasePath() (which ends with a trailing separator on both Windows and macOS).
-inline std::filesystem::path BaseParent(const std::filesystem::path& base) {
-  return base.filename().empty() ? base.parent_path().parent_path() : base.parent_path();
 }
 
 inline std::string ReadFile(const std::filesystem::path& p) {

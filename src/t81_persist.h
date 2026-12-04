@@ -153,11 +153,12 @@ inline std::string ResolveCorePath(const std::string& given, const std::filesyst
 }
 
 inline std::string FindRomset(const std::string& given, const std::filesystem::path& base,
-                              const std::filesystem::path& cwd, const std::string& env_override = {}) {
+                              const std::filesystem::path& cwd, const std::string& env_override = {},
+                              const std::filesystem::path& exe_path = {}) {
   if (!given.empty()) return given;
   std::error_code ec;
   if (!env_override.empty() && std::filesystem::exists(env_override, ec)) return env_override;
-  for (const auto& d : path_util::GameSearchDirs(base, cwd, "tempest")) {
+  for (const auto& d : path_util::GameSearchDirs(base, cwd, "tempest", exe_path)) {
     if (d.empty()) continue;
     const auto p = d / "tempest.zip";
     if (std::filesystem::exists(p, ec)) return p.string();

@@ -54,10 +54,10 @@ std::vector<std::string> SndfileCandidates(const fs::path& hint) {
   fs::path base;
   if (!hint.empty()) {
     if (fs::is_directory(hint, ec)) {
-      base = hint;
+      base = path_util::CleanDir(hint);
     } else {
       add(path_util::PathUtf8(hint));
-      base = hint.parent_path();
+      base = path_util::CleanDir(hint.parent_path());
     }
   }
 #ifdef _WIN32

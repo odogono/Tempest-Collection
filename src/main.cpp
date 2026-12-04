@@ -46,6 +46,7 @@ extern "C" unsigned int M68KHostGetReg(int n);   // 0-7 d0-d7, 8-15 a0-a7 (--ram
 extern "C" uint8_t jagMemSpace[];
 extern "C" uint32_t vjOPSkipLo, vjOPSkipHi, vjOPSkip2Lo, vjOPSkip2Hi;   // core hook: an OP overlay range not drawn
 #include "menu.h"
+#include "path_util.h"
 #include "perf.h"
 #include "t2k_menu.h"
 #include "t2k_persist.h"
@@ -106,14 +107,13 @@ bool WriteWav(const std::string& path, const std::vector<int16_t>& s, uint32_t r
   return true;
 }
 
-std::string FindRom(const std::string& given, const char* title_word) {
+std::string FindRom(const std::string& given, const char* title_word, const path_util::AppPaths& app_paths) {
   if (!given.empty()) return given;
-  // Next to the exe, then the working folder: the first image of the game found.
-  // (Also the folder above the exe's: the repo root for build/t2k started from the launcher or CLI.)
-  const char* bp = SDL_GetBasePath();
-  const fs::path base = bp ? fs::path(bp) : fs::current_path();
-  const fs::path parent = base.filename().empty() ? base.parent_path().parent_path() : base.parent_path();
-  std::vector<fs::path> dirs = {base, base / "game", fs::current_path(), parent, parent / "game"};
+  // Next to the exe / bundle game folders, then the working folder: the first image of the game found.
+  std::vector<fs::path> dirs = app_paths.game_dirs;
+  std::error_code cwd_ec;
+  const fs::path cwd = fs::current_path(cwd_ec);
+  if (!cwd_ec && !cwd.empty() && path_util::CleanDir(cwd) != fs::path("/")) path_util::PushUniqueDir(dirs, cwd);
   for (auto& d : dirs) {
     std::error_code ec;
     for (auto& e : fs::directory_iterator(d, ec)) {
@@ -358,16 +358,16 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  // Saves / settings next to the program unless given (Steam and shortcuts start it from other folders).
-  if (!userdata_given) {
-    const char* bp = SDL_GetBasePath();
-    userdata = ((bp ? fs::path(bp) : fs::current_path()) / "userdata").string();
-  }
-  rom = FindRom(rom, "tempest");
+  // Saves / settings next to the program (or ~/Library/Application Support/TempestCollection/userdata inside a macOS
+  // .app bundle) unless --userdata= was given.
+  const path_util::AppPaths app_paths = path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
+  if (!userdata_given) userdata = path_util::PathUtf8(app_paths.userdata_dir);
+  rom = FindRom(rom, "tempest", app_paths);
   if (rom.empty()) {
-    const char* msg = "Put your Tempest 2000 cartridge image (.jag) in the game folder next to the program.";
-    std::fprintf(stderr, "t2k: %s\n", msg);
-    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest 2000", msg, nullptr);
+    const std::string msg = "Put your Tempest 2000 cartridge image (.jag) in the game folder:\n    " +
+                            path_util::PathUtf8(app_paths.default_game_dir);
+    std::fprintf(stderr, "t2k: %s\n", msg.c_str());
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest 2000", msg.c_str(), nullptr);
     return 1;
   }
   const char* app = "t2k";
