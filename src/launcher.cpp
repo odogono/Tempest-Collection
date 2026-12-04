@@ -584,9 +584,10 @@ bool LaunchMacSteam() {
 // Tempest 3000's disc: the image (.iso, or a DVD .mdf / .img: the same sectors) and the .nuz beside it, in the first
 // folder (as t3k searches) that has either. `iso` is whichever uncompressed image it is.
 struct T3kDisc { fs::path iso, nuz; };
-T3kDisc FindT3kDisc(const fs::path& base) {
-  const fs::path parent = BaseParent(base);
-  for (const fs::path& d : {base, base / "game", parent, parent / "game", parent / "Nuance_067"}) {
+T3kDisc FindT3kDisc(const path_util::AppPaths& app) {
+  std::vector<fs::path> dirs = app.game_dirs;
+  if (!app.is_bundle) path_util::PushUniqueDir(dirs, BaseParent(app.resources_dir) / "Nuance_067");
+  for (const fs::path& d : dirs) {
     std::error_code ec;
     fs::path iso, nuz;
     for (auto& e : fs::directory_iterator(d, ec)) {
@@ -603,12 +604,13 @@ T3kDisc FindT3kDisc(const fs::path& base) {
   return {};
 }
 
-// The game files each program needs (searched as the program itself searches: next to it and in game/). Empty when
-// they are there, else the launcher's help lines: what is missing and where it goes. The collection ships without
-// them: the player brings their own.
-std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path& base, std::string* status) {
-  const fs::path parent = BaseParent(base);
-  const fs::path dirs[] = {base, base / "game", parent, parent / "game"};
+// The game files each program needs (searched as the program itself searches: next to it and in game/, or on macOS
+// .app bundles in <parent-of-.app>/game and ~/Library/Application Support/TempestCollection/game). Empty when they are
+// there, else the launcher's help lines: what is missing and where it goes. The collection ships without them.
+std::vector<std::string> MissingGameFiles(const std::string& id, const path_util::AppPaths& app, std::string* status) {
+  const fs::path& base = app.resources_dir;
+  const fs::path& game_dir = app.default_game_dir;
+  const std::vector<fs::path>& dirs = app.game_dirs;
   auto any = [&](auto pred) {
     for (const fs::path& d : dirs) {
       std::error_code ec;
@@ -620,7 +622,7 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path&
   if (id == "t81") {
     if (any([](const fs::directory_entry& e) { return Lower(e.path().filename().string()) == "tempest.zip"; })) return {};
     return {"Needs the MAME romset tempest.zip (MAME 0.289 or newer,",
-            "merged or split) - put it in the game folder:", "    " + (base / "game").string()};
+            "merged or split) - put it in the game folder:", "    " + PathUtf8(game_dir)};
   }
   if (id == "t2k") {
     if (any([](const fs::directory_entry& e) {
@@ -631,12 +633,12 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path&
         }))
       return {};
     return {"Needs the Tempest 2000 cartridge image (.jag or .j64,",
-            "the name containing \"Tempest\") in the game folder:", "    " + (base / "game").string()};
+            "the name containing \"Tempest\") in the game folder:", "    " + PathUtf8(game_dir)};
   }
   if (id == "t3k") {
-    if (!FindT3kDisc(base).iso.empty() || !FindT3kDisc(base).nuz.empty()) return {};
+    if (!FindT3kDisc(app).iso.empty() || !FindT3kDisc(app).nuz.empty()) return {};
     return {"Needs the Tempest 3000 disc image (.iso or .mdf, the name", "containing \"Tempest\") in the game folder:",
-            "    " + (base / "game").string(), "(on its first start the launcher offers to compress it: 743 -> 196 MB)"};
+            "    " + PathUtf8(game_dir), "(on its first start the launcher offers to compress it: 743 -> 196 MB)"};
   }
   if (id == "txk") {
     auto is_game = [](const fs::directory_entry& e) {
@@ -649,7 +651,7 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path&
     bool game = any([&](const fs::directory_entry& e) { return is_game(e) && !vitamin(e); });
     if (!game) {   // TxK's PSN package (any region; vita_pkg.h): fine with its licence beside it (or installed)
       vitapkg::Info info;
-      const fs::path pkg = vitapkg::FindTxK({std::begin(dirs), std::end(dirs)}, &info);
+      const fs::path pkg = vitapkg::FindTxK(dirs, &info);
       if (!pkg.empty()) {
         if (!vitapkg::FindLicence(pkg, info, base / "system" / "vita3k").empty()) {
           game = true;
@@ -667,7 +669,7 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path&
       if (status) *status = "unsupported game dump";
       return {"A Vitamin dump (sce_module\\steroid.suprx): Vita3K can't run it.",
               "Make a NoNpDrm / FAGDec dump (or use the .pkg + zRIF key)",
-              "and put its folder (e.g. PCSB00494) in the game folder:", "    " + (base / "game").string()};
+              "and put its folder (e.g. PCSB00494) in the game folder:", "    " + PathUtf8(game_dir)};
     }
     const bool firmware = fs::exists(base / "system" / "vita3k" / "vs0") ||
                           fs::exists(base / "vita_firmware" / "PSVUPDAT.PUP");
@@ -684,13 +686,15 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const fs::path&
       help.push_back(std::string(game ? "Needs" : "and") + " the Vita firmware PSVUPDAT.PUP + font PSP2UPDAT.PUP");
       help.push_back(std::string("(both free from Sony's site) in vita_firmware") + kSep);
     }
-    if (!help.empty()) help.push_back("    in " + base.string());
+    if (!help.empty()) help.push_back("    in " + PathUtf8(app.is_bundle ? game_dir.parent_path() : base));
     return help;
   }
   return {};
 }
 
-std::vector<Game> MakeGames(const fs::path& base) {
+std::vector<Game> MakeGames(const path_util::AppPaths& app) {
+  const fs::path& base = app.resources_dir;
+  const fs::path& exe_dir = app.exe_dir;
 #ifdef _WIN32
   std::vector<Game> g = {
       {"t81", "TEMPEST", "1981 - ARCADE", "ATARI - DAVE THEURER", Kind::Program, "t81.exe", ""},
@@ -722,10 +726,10 @@ std::vector<Game> MakeGames(const fs::path& base) {
                 "It is not supported natively on macOS.",
                 "Hide unavailable games in Settings (Back > Launcher)."};
     }
-    else if (x.kind == Kind::Program && !fs::exists(base / x.target)) x.status = std::string(x.target) + " not found";
+    else if (x.kind == Kind::Program && !fs::exists(exe_dir / x.target)) x.status = std::string(x.target) + " not found";
     else if (x.kind == Kind::Program) {
       std::string status = "game files needed";
-      if (!(x.help = MissingGameFiles(x.id, base, &status)).empty()) x.status = status;
+      if (!(x.help = MissingGameFiles(x.id, app, &status)).empty()) x.status = status;
     }
 #ifdef _WIN32
     else if (x.kind == Kind::Steam) {
@@ -944,7 +948,12 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]).rfind("--menu-action=", 0) == 0) menu_action = argv[i] + 14;
   }
   const char* base_cstr = SDL_GetBasePath();
-  const fs::path base = base_cstr ? Utf8Path(base_cstr) : fs::current_path();
+  const path_util::AppPaths app = path_util::ResolveCurrentAppPaths(base_cstr);
+  const fs::path& base = app.resources_dir;
+  if (app.is_bundle) {
+    std::error_code ec;
+    fs::create_directories(app.default_game_dir, ec);
+  }
   const fs::path sndfile_hint =
 #ifdef _WIN32
       base / "libsndfile_x64.dll";
@@ -975,7 +984,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  const fs::path udir = userdata_arg.empty() ? (base / "userdata") : Utf8Path(userdata_arg);
+  const fs::path udir = userdata_arg.empty() ? app.userdata_dir : Utf8Path(userdata_arg);
   fs::create_directories(udir);
   settings::SetDefaultText(kDefaults);
   settings::Load(PathUtf8(udir / "launcher_settings.txt"));
@@ -992,7 +1001,7 @@ int main(int argc, char** argv) {
   SDL_HideCursor();   // pad / keyboard only
   if (win_w <= 0 && win_h <= 0 && settings::Num("fullscreen", 1) != 0) SDL_SetWindowFullscreen(win, true);
 
-  // the art: art/ next to the program (the play folder), else the repo's art/panels (build/tempest)
+  // the art: art/ next to the program (or Contents/Resources/art in .app), else the repo's art/panels (build/tempest)
   const fs::path repo_parent = BaseParent(base);
   const fs::path art = fs::exists(base / "art") ? base / "art" : repo_parent / "art" / "panels";
   lview::Init(ren, art);
@@ -1001,7 +1010,7 @@ int main(int argc, char** argv) {
   // The list (again after a game, or when hide_missing changes): the selection stays on the same game if it is there.
   auto reload_games = [&] {
     const std::string was = sel < int(games.size()) ? games[sel].id : "t2k";   // (at start: Tempest 2000)
-    std::vector<Game> all = MakeGames(base), shown;
+    std::vector<Game> all = MakeGames(app), shown;
     if (settings::Num("hide_missing", 0) != 0)
       for (Game& g : all)
         if (!Missing(g)) shown.push_back(g);
@@ -1016,7 +1025,7 @@ int main(int argc, char** argv) {
   {
     const fs::path snd = fs::exists(base / "sounds") ? base / "sounds" : repo_parent / "art" / "sounds";
     std::vector<std::string> ids;
-    for (const Game& g : MakeGames(base)) ids.push_back(g.id);   // (every game: hidden ones may come back)
+    for (const Game& g : MakeGames(app)) ids.push_back(g.id);   // (every game: hidden ones may come back)
     const int n = lsound::Init(snd, ids);
     if (!shot.empty()) std::fprintf(stderr, "launcher: %d sound stings from %s\n", n, snd.string().c_str());
   }
@@ -1152,7 +1161,7 @@ int main(int argc, char** argv) {
       return;
     }
 #endif
-    const fs::path prog = base / g.target;
+    const fs::path prog = app.exe_dir / g.target;
     if (std::getenv("LAUNCHER_DRY_URL")) {   // tests: log what we would start without spawning a child process
       std::fprintf(stderr, "launcher: would run %s --from-launcher\n", PathUtf8(prog).c_str());
       return;
@@ -1324,7 +1333,7 @@ int main(int argc, char** argv) {
   bool ask_start = true;
   bool disc_iso = false, disc_nuz = false;   // what is there (looked at by the questions and the settings menu)
   auto look_at_disc = [&] {
-    disc = FindT3kDisc(base);
+    disc = FindT3kDisc(app);
     std::error_code ec;
     disc_iso = !disc.iso.empty() && fs::exists(disc.iso, ec);
     disc_nuz = !disc.nuz.empty() && fs::exists(disc.nuz, ec);

@@ -198,13 +198,17 @@ void TestPathResolution() {
   WriteBytes(beside_core, "stub");
   CHECK(txk_persist::ResolveCorePath("", base_with_slash, "") == beside_core.string());
 
-  // ResolveSystemDir: explicit > <udir>/system when userdata_given > <base>/system when writable.
+  // ResolveSystemDir: explicit > <udir>/system when userdata_given or inside .app bundle > <base>/system in dev build/.
   const fs::path udir = tmp.path / "ud";
   const fs::path explicit_sys = tmp.path / "explicit_sys";
+  const fs::path dev_build = tmp.path / "dev_build";
+  fs::create_directories(dev_build);
   CHECK(txk_persist::ResolveSystemDir(explicit_sys.string(), base_with_slash, udir, true) == fs::absolute(explicit_sys));
 #ifndef _WIN32
   CHECK(txk_persist::ResolveSystemDir("", base_with_slash, udir, true) == udir / "system");
-  CHECK(txk_persist::ResolveSystemDir("", base_with_slash, udir, false) == app_macos / "system");
+  CHECK(txk_persist::ResolveSystemDir("", base_with_slash, udir, false) == udir / "system");
+  CHECK(!fs::exists(app_macos / "system"));
+  CHECK(txk_persist::ResolveSystemDir("", dev_build / "", udir, false) == dev_build / "system");
 #endif
 
   // FindGame discovers EU unpacked title in roms/txk/, ignores unrelated PCS* folders in cwd, and reads param.sfo TITLE_ID.

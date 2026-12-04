@@ -26,18 +26,17 @@
 #include <cstdlib>
 using namespace tempest_native;
 namespace fs=std::filesystem;
-std::string FindDisc(const std::string& given) {
+std::string FindDisc(const std::string& given, const path_util::AppPaths& app) {
   if (!given.empty()) return given;
-  const char* bp = SDL_GetBasePath();
-  const fs::path base = bp ? fs::path(bp) : fs::current_path();
-  const fs::path parent = path_util::BaseParent(base);
-  std::vector<fs::path> dirs = {base, base / "game", fs::current_path(), fs::current_path() / "Nuance_067",
-                                parent, parent / "game", parent / "Nuance_067"};
+  std::error_code cwd_ec;
+  const fs::path cwd = fs::current_path(cwd_ec);
+  const std::vector<fs::path> dirs =
+      path_util::BuildGameSearchDirs(app, cwd_ec ? fs::path{} : cwd, {"Nuance_067"}, {"Nuance_067"});
   // the compressed image (tools/t3k_compress.py) wins over an .iso / .mdf in the same folder
   for (auto& d : dirs) {
-    std::error_code ec;
+    std::error_code de;
     std::string found;
-    for (auto& e : fs::directory_iterator(d, ec)) {
+    for (auto& e : fs::directory_iterator(d, de)) {
       auto name = e.path().filename().string();
       auto ext = e.path().extension().string();
       std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
@@ -286,7 +285,8 @@ int run(const char* image,const std::string& scenario){bool check=!scenario.empt
 int main(int argc,char** argv){
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMEPAD)){std::fprintf(stderr,"SDL: %s\n",SDL_GetError());return 1;}
-    collection.userdata=fs::path(SDL_GetBasePath())/"userdata";
+    const path_util::AppPaths app_paths=path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
+    collection.userdata=app_paths.userdata_dir;
     std::string disc,scenario;std::vector<std::pair<std::string,std::string>> overrides;
     for(int i=1;i<argc;++i){std::string arg=argv[i];
         if(arg=="--from-launcher")collection.fromLauncher=true;
@@ -315,8 +315,8 @@ int main(int argc,char** argv){
     if(collection.presentHz&&collection.logicHz!=120){std::fprintf(stderr,"An independent presentation cap requires 120 Hz internal updates\n");SDL_Quit();return 2;}
     load_collection_settings();for(const auto& [key,value]:overrides)settings::Set(key,value);
     t3kscores::Init((collection.userdata/"t3k_highscores.txt").string(),settings::Num("keep_high_scores",1)!=0);
-    disc=FindDisc(disc);
-    if(disc.empty()){SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Tempest 3000","Put your Tempest 3000 disc image (.nuz, .iso or .mdf) in the game folder next to the program.",nullptr);SDL_Quit();return 1;}
+    disc=FindDisc(disc,app_paths);
+    if(disc.empty()){const std::string msg="Put your Tempest 3000 disc image (.nuz, .iso or .mdf) in the game folder:\n    "+path_util::PathUtf8(app_paths.default_game_dir);std::fprintf(stderr,"%s\n",msg.c_str());SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Tempest 3000",msg.c_str(),nullptr);SDL_Quit();return 1;}
     if(collection.timingResearch){
         if(collection.logicHz==120&&collection.sceneHz){auto profile=NativeTimingProfile::read();
             std::fprintf(stderr,"Native scene timing: high framerate %s; gameplay reference %u ticks/s; interpolation disabled\n",profile.highFramerate?(profile.presentationHz==60?"60 Hz display / 120 Hz updates":"120 Hz"):"Original (full reference ticks)",profile.rates[0]);}
