@@ -161,6 +161,11 @@ if(BUILD_TESTING)
   target_link_libraries(tempest_launcher_smoke_test PRIVATE SDL3::SDL3-static)
   add_test(NAME tempest_launcher_smoke COMMAND tempest_launcher_smoke_test $<TARGET_FILE:tempest> "${CMAKE_SOURCE_DIR}")
   set_tests_properties(tempest_launcher_smoke PROPERTIES SKIP_RETURN_CODE 77)
+
+  add_executable(macos_bundle_paths_test tests/macos_bundle_paths_test.cpp)
+  target_include_directories(macos_bundle_paths_test PRIVATE src)
+  target_compile_definitions(macos_bundle_paths_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME macos_bundle_paths COMMAND macos_bundle_paths_test)
 endif()
 
 # TxK (PS Vita): Vita3K libretro core loaded at run time (tools/build_vita3k.sh on macOS ->

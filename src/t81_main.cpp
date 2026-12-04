@@ -267,10 +267,10 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  const char* bp = SDL_GetBasePath();
-  const fs::path base = bp ? t81_persist::CleanDir(fs::path(bp)) : fs::current_path();
+  const path_util::AppPaths app = path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
+  const fs::path& base = app.resources_dir;
   const bool userdata_given = !userdata.empty();
-  const fs::path udir = userdata_given ? fs::absolute(userdata) : base / "userdata";
+  const fs::path udir = userdata_given ? fs::absolute(userdata) : app.userdata_dir;
   std::error_code dir_ec;
   fs::create_directories(udir, dir_ec);
   if (from_launcher) runlog::Start(udir, "t81");   // no console: userdata\logs\t81.log
@@ -283,11 +283,12 @@ int main(int argc, char** argv) {
   // a clone's own file named on the command line (temptube.zip): that set, no version setting; tempest.zip: as found
   const bool romset_given = !romset.empty() && fs::path(romset).stem().string() != "tempest";
   const char* rom_env = std::getenv("T81_ROMSET");
-  romset = t81_persist::FindRomset(romset, base, fs::current_path(), rom_env ? rom_env : "");
+  romset = t81_persist::FindRomset(romset, base, fs::current_path(), rom_env ? rom_env : "", app.exe_path);
   if (romset.empty()) {
-    const char* msg = "Put the MAME romset tempest.zip in the game folder next to the program.";
-    std::fprintf(stderr, "%s\n", msg);
-    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest", msg, nullptr);
+    const std::string msg = "Put the MAME romset tempest.zip in the game folder:\n    " +
+                            path_util::PathUtf8(app.default_game_dir);
+    std::fprintf(stderr, "%s\n", msg.c_str());
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Tempest", msg.c_str(), nullptr);
     return 1;
   }
   // Core options: the mame_* keys of the settings (defaults included), then --opt.
