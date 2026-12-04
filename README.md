@@ -61,27 +61,31 @@ notes follow, with more detail.
 
 ### What you get
 
-One launcher, `TempestCollection.exe`, with the six games in release order. Pick a game with left / right and press A;
-each game opens full screen and comes back to the launcher when you quit. Back (View) on the pad opens each game's
-settings menu, which pauses the game.
+One launcher (`TempestCollection.exe` on Windows, `TempestCollection.app` on macOS Apple Silicon) with the six games in
+release order. Pick a game with left / right and press A; each game opens full screen and comes back to the launcher
+when you quit. Back (View) on the pad (or Esc on the keyboard) opens each game's settings menu, which pauses the game.
 
 | Game | System | How it runs |
 |---|---|---|
 | Tempest (1981) | Arcade | MAME core, with our own vector renderer |
 | Tempest 2000 (1994) | Atari Jaguar | Virtual Jaguar core + our native renderer ("Remaster") |
 | Tempest 3000 (2000) | Nuon | Native reconstruction by Frogacuda + our GPU renderer |
-| Space Giraffe (2008) | PC | Your copy (Steam or elsewhere), started and patched by the launcher |
-| TxK (2014) | PS Vita | Vita3K core |
-| Tempest 4000 (2018) | PC | Your copy (Steam, Amazon, GOG...), started and patched by the launcher |
+| Space Giraffe (2008) | PC (Windows only) | Your copy (Steam or elsewhere), started and patched by the launcher |
+| TxK (2014) | PS Vita | Vita3K core (OpenGL on Windows, Vulkan via MoltenVK on macOS) |
+| Tempest 4000 (2018) | PC (Windows only) | Your copy (Steam, Amazon, GOG...), started and patched by the launcher |
 
 The last panel, **More Llamasoft**, lists Jeff Minter's games on Steam, our other collections and Frogacuda's
-OpenMinotaur.
+OpenMinotaur. On macOS, the two Windows-only PC titles (Space Giraffe and Tempest 4000) are shown as unavailable and can
+be hidden in Settings (Back / Esc > Launcher).
 
 ### You need to bring your own games
 
-The collection contains **no game data, ROMs, disc images or firmware**. Put your own copies in the `game` folder next
-to `TempestCollection.exe` (the PS Vita firmware goes in `vita_firmware`). Until a game's files are there, the launcher
-greys that game out and tells you exactly which file it is looking for and where it goes.
+The collection contains **no game data, ROMs, disc images or firmware**.
+- **Windows:** put your own copies in the `game` folder next to `TempestCollection.exe` (and PS Vita firmware in `vita_firmware`).
+- **macOS:** put your own copies in `~/Library/Application Support/TempestCollection/game/` and `.../vita_firmware/` (both are created on first launch), **or** keep portable `game/` and `vita_firmware/` folders right next to `TempestCollection.app`.
+
+Until a game's files are there, the launcher greys that game out and tells you exactly which file it is looking for and
+where it goes.
 
 | Game | What to put where | Notes |
 |---|---|---|
@@ -96,15 +100,27 @@ Tempest 3000 needs only its disc image: no Nuon BIOS and no emulator (the game r
 
 ### Requirements
 
-- Windows 10 / 11 (64-bit) with a Direct3D 12 capable GPU; a gamepad (Xbox layout) recommended. Keyboard works too.
-- Steam Deck: runs through Proton (see below).
+- **Windows:** Windows 10 / 11 (64-bit) with a Direct3D 12 capable GPU; a gamepad (Xbox layout) recommended. Keyboard works too.
+- **macOS:** macOS 13.3 (Ventura) or later on Apple Silicon (M1 or newer, Metal); gamepad or keyboard.
+- **Steam Deck:** runs through Proton (see below).
 
 ### Installing
 
+**Windows:**
 1. Unzip the collection anywhere (it keeps its settings and saves in its own `userdata` folder).
 2. Add your game files as above.
 3. Run `TempestCollection.exe`. Press **Y** in the launcher to add the collection to Steam with its library art (Steam
    closes for a moment and restarts).
+
+**macOS (Apple Silicon):**
+1. Open the `.dmg` (or unzip the release `.zip`) and drag `TempestCollection.app` to `/Applications` (or keep it anywhere).
+2. First launch of an ad-hoc signed build: if macOS Gatekeeper warns about an unidentified developer, right-click
+   `TempestCollection.app` -> **Open** (or run `xattr -dr com.apple.quarantine TempestCollection.app`).
+3. Add your game files and optional PS Vita firmware (`PSVUPDAT.PUP`, `PSP2UPDAT.PUP`) to
+   `~/Library/Application Support/TempestCollection/game/` and `.../vita_firmware/` (or portable `game/` and
+   `vita_firmware/` folders right next to `TempestCollection.app`). Settings, saves, and Vita3K core data are stored
+   outside the app bundle in `~/Library/Application Support/TempestCollection/{userdata,system}/`.
+4. Press `F11` or `Cmd+Ctrl+F` to toggle fullscreen; press **Y** in the launcher to add the collection to Steam.
 
 **Steam Deck:** copy the folder to the Deck (e.g. `/home/deck/Games/TempestCollection`). In desktop mode, add
 `TempestCollection.exe` to Steam as a non-Steam game and force Proton (Properties > Compatibility). In the launcher, Y
@@ -180,8 +196,9 @@ shows the exact line to paste when it is missing.
 
 Everything needed is in this repository: our programs (`src`; Tempest 3000's native code in `src/t3k_runtime`), the
 heavily changed Virtual Jaguar core (`third_party/virtualjaguar`, with a `LLAMASOFT-NOTES.txt`), and our changes to
-MAME and Vita3K as patches (`third_party/patches`). Windows, Visual Studio 2026 (18) with its clang, CMake and Ninja,
-Git Bash, Python 3 with Pillow for the art tools.
+MAME and Vita3K as patches (`third_party/patches`).
+
+**Windows:** Visual Studio 2026 (18) with its clang, CMake and Ninja, Git Bash, Python 3 with Pillow for the art tools.
 
 1. `bash tools/get_third_party.sh` - fetches SDL 3.4.16, MAME (libretro) and Vita3K (libretro) at the commits we
    use and applies our patches. Unzip Strawberry Perl Portable 5.42.3.1 (64-bit) to `third_party/strawberry`.
@@ -194,6 +211,21 @@ Git Bash, Python 3 with Pillow for the art tools.
 5. `powershell -ExecutionPolicy Bypass -File tools\package_collection.ps1 -Release -SkipBuild` - the release folder
    and zip in `dist\`.
 
+**macOS (Apple Silicon):** Xcode Command Line Tools, CMake, Ninja, and Python 3 (no Vulkan SDK or Homebrew runtime
+dependencies required for the packaged app).
+
+1. `bash tools/get_third_party.sh` - fetches SDL 3.4.16, MAME (libretro), and Vita3K (libretro) at the pinned commits
+   and applies our patches.
+2. `bash tools/build_libsndfile_macos.sh` - builds a self-contained arm64 `build_libsndfile/libsndfile.1.dylib`
+   targeting macOS 13.3+ for Tempest 3000 `.nuz` compression (zero Homebrew runtime dependencies).
+3. `bash tools/build_macos.sh` - builds MAME (`tempest_libretro.dylib`), Vita3K (`vita3k_libretro.dylib` + pinned
+   `libMoltenVK.dylib`), and the five native arm64 executables (`tempest`, `t2k`, `t3k`, `t81`, `txk`) into `build/`.
+4. `ctest --test-dir build --output-on-failure` - runs the native test suite.
+5. `bash tools/package_macos.sh --strict-minos --zip --dmg` - assembles, audits, signs inside-out (attaching
+   `tools/macos/txk.entitlements` to `Contents/MacOS/txk` only), verifies `txk --check-runtime`, and writes
+   `dist/TempestCollection.app`, `.zip`, and `.dmg`. Pass `--hardened-runtime` (and optionally `CODESIGN_IDENTITY="..."`
+   for Developer ID signing) to sign with Hardened Runtime enabled.
+
 ### Credits and licences
 
 - Tempest (1981): Dave Theurer, Atari. Tempest 2000, Tempest 3000, Space Giraffe, TxK, Tempest 4000: Jeff Minter,
@@ -204,7 +236,10 @@ Git Bash, Python 3 with Pillow for the art tools.
 - [Virtual Jaguar libretro](https://github.com/libretro/virtualjaguar-libretro) (GPL-3.0),
   [MAME](https://github.com/libretro/mame) (GPL-2.0+),
   [Vita3K libretro](https://github.com/WizzardSK/vita3k-libretro) (GPL-2.0),
-  [SDL 3](https://libsdl.org) (zlib), [libsndfile](https://libsndfile.github.io/libsndfile/) (LGPL-2.1).
-  Programs containing GPL code (`t2k.exe`, the cores) are distributed under the GPL; the release's `licences` folder
-  has every licence text and says where each part's source is.
+  [SDL 3](https://libsdl.org) (zlib),
+  [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Apache-2.0),
+  [libsndfile](https://libsndfile.github.io/libsndfile/) (LGPL-2.1).
+  Programs containing GPL code (`t2k`, the cores) are distributed under the GPL; the release's `licences` folder
+  (`TempestCollection.app/Contents/Resources/licences/` on macOS) has every licence text and says where each part's
+  source is.
 - Made with [Claude Code](https://claude.com/claude-code).

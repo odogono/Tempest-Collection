@@ -31,9 +31,11 @@ aot_catalog_hires/
 third_party/vita3k-libretro/
 third_party/strawberry/
 build_vita3k/
+build_libsndfile/
 third_party/mame-libretro/
 build_mame/
 *.zip
+*.dmg
 # art: the source pictures stay out; what the package ships is tracked (panels, Steam art, the stings)
 art/*
 !art/panels/
