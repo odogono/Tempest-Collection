@@ -368,10 +368,12 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  const fs::path base = txk_persist::CleanDir(fs::path(SDL_GetBasePath()));
-  const fs::path cwd = fs::current_path();
+  const path_util::AppPaths app = path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
+  const fs::path base = app.resources_dir;
+  std::error_code cwd_ec;
+  const fs::path cwd = fs::current_path(cwd_ec);
   const bool userdata_given = !userdata.empty();
-  const fs::path udir = userdata_given ? fs::absolute(userdata) : base / "userdata";
+  const fs::path udir = userdata_given ? fs::absolute(userdata) : app.userdata_dir;
   fs::create_directories(udir);
   if (from_launcher) runlog::Start(udir, "txk");   // no console: userdata\logs\txk.log
   const std::string defaults_text = DefaultSettingsText();
@@ -380,16 +382,19 @@ int main(int argc, char** argv) {
   volume::Init(udir, "txk");
   txk_menu::Install(from_launcher);
   const char* game_env = std::getenv("TXK_GAME");
-  game = txk_persist::FindGame(game, base, cwd, game_env ? game_env : "");
+  game = txk_persist::FindGame(game, app, cwd_ec ? fs::path{} : cwd, game_env ? game_env : "");
   if (game.empty()) {
-    const char* msg = "Put your TxK game folder (e.g. PCSB00494) or its .pkg in the game folder next to the program.";
-    std::fprintf(stderr, "%s\n", msg);
-    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TxK", msg, nullptr);
+    const std::string msg =
+        app.is_bundle
+            ? "Put your TxK game folder (e.g. PCSB00494) or its .pkg in:\n    " + app.default_game_dir.string()
+            : std::string("Put your TxK game folder (e.g. PCSB00494) or its .pkg in the game folder next to the program.");
+    std::fprintf(stderr, "%s\n", msg.c_str());
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TxK", msg.c_str(), nullptr);
     return 1;
   }
-  const fs::path system_dir = txk_persist::ResolveSystemDir(system_override, base, udir, userdata_given);
+  const fs::path system_dir = txk_persist::ResolveSystemDir(system_override, app, udir, userdata_given);
   const char* fw_env = std::getenv("TXK_FIRMWARE");
-  txk_persist::PlaceFirmware(system_dir / "vita3k", firmware_dir, base, cwd, fw_env ? fw_env : "");
+  txk_persist::PlaceFirmware(system_dir / "vita3k", firmware_dir, app, fw_env ? fw_env : "");
   if (vitapkg::LowerExt(game) == ".pkg") {   // a PSN package: the core needs its licence beside it (or installed)
     vitapkg::Info info;
     const bool known = vitapkg::ReadInfo(game, &info);

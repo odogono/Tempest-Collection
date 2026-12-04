@@ -37,6 +37,17 @@ inline std::filesystem::path ResolveSystemDir(const std::string& explicit_dir, c
   return path_util::ResolveSystemDir(explicit_dir, base, udir, userdata_given);
 }
 
+inline std::filesystem::path ResolveSystemDir(const std::string& explicit_dir, const path_util::AppPaths& app,
+                                              const std::filesystem::path& udir, bool userdata_given) {
+  return path_util::ResolveSystemDir(explicit_dir, app.resources_dir, udir, userdata_given, app.system_dir);
+}
+
+inline std::vector<std::filesystem::path> GameSearchDirs(const path_util::AppPaths& app,
+                                                         const std::filesystem::path& cwd) {
+  const std::filesystem::path roms_rel = std::filesystem::path("roms") / "txk";
+  return path_util::BuildGameSearchDirs(app, cwd, {"game", roms_rel}, {roms_rel}, true);
+}
+
 inline std::vector<std::filesystem::path> GameSearchDirs(const std::filesystem::path& base,
                                                          const std::filesystem::path& cwd) {
   return path_util::GameSearchDirs(base, cwd, "txk");
@@ -71,24 +82,33 @@ inline std::string ReadParamSfoTitleId(const std::filesystem::path& sfo) {
   return {};
 }
 
-inline bool IsTxkUnpackedDir(const std::filesystem::path& dir) {
+inline bool HasTxkTitleLayout(const std::filesystem::path& dir) {
   std::error_code ec;
   const std::filesystem::path sfo = dir / "sce_sys" / "param.sfo";
   if (!std::filesystem::exists(dir / "eboot.bin", ec) || !std::filesystem::exists(sfo, ec)) return false;
-  // Ignore Vitamin dumps (Vita3K refuses sce_module/steroid.suprx).
-  if (std::filesystem::exists(dir / "sce_module" / "steroid.suprx", ec)) return false;
   const std::string sfo_id = ReadParamSfoTitleId(sfo);
   if (!sfo_id.empty()) return IsTxkTitleId(sfo_id);
   return IsTxkTitleId(dir.filename().string());
 }
 
+inline bool IsTxkVitaminDump(const std::filesystem::path& dir) {
+  std::error_code ec;
+  return HasTxkTitleLayout(dir) && std::filesystem::exists(dir / "sce_module" / "steroid.suprx", ec);
+}
+
+inline bool IsTxkUnpackedDir(const std::filesystem::path& dir) {
+  std::error_code ec;
+  // Ignore Vitamin dumps (Vita3K refuses sce_module/steroid.suprx).
+  return HasTxkTitleLayout(dir) && !std::filesystem::exists(dir / "sce_module" / "steroid.suprx", ec);
+}
+
 // Find TxK: an unpacked TxK title folder (PCSE00397 / PCSB00494), else a TxK PSN Package (.pkg).
-inline std::string FindGame(const std::string& given, const std::filesystem::path& base,
+inline std::string FindGame(const std::string& given, const path_util::AppPaths& app,
                             const std::filesystem::path& cwd, const std::string& env_override = {}) {
   if (!given.empty()) return given;
   std::error_code ec;
   if (!env_override.empty() && std::filesystem::exists(env_override, ec)) return env_override;
-  const std::vector<std::filesystem::path> dirs = GameSearchDirs(base, cwd);
+  const std::vector<std::filesystem::path> dirs = GameSearchDirs(app, cwd);
   for (const std::filesystem::path& d : dirs) {
     if (d.empty()) continue;
     for (auto& e : std::filesystem::directory_iterator(d, ec)) {
@@ -99,33 +119,38 @@ inline std::string FindGame(const std::string& given, const std::filesystem::pat
   return pkg.empty() ? std::string() : pkg.string();
 }
 
-inline std::filesystem::path FindFirmwareDir(const std::string& explicit_dir, const std::filesystem::path& base,
-                                             const std::filesystem::path& cwd, const std::string& env_override = {}) {
-  const std::filesystem::path base_dir = CleanDir(base);
-  const std::filesystem::path parent = base_dir.parent_path();
+inline std::string FindGame(const std::string& given, const std::filesystem::path& base,
+                            const std::filesystem::path& cwd, const std::string& env_override = {}) {
+  return FindGame(given, path_util::ResolveAppPaths({}, base, cwd), cwd, env_override);
+}
+
+inline std::filesystem::path FindFirmwareDir(const std::string& explicit_dir, const path_util::AppPaths& app,
+                                             const std::string& env_override = {}) {
   std::vector<std::filesystem::path> search;
   if (!explicit_dir.empty()) search.push_back(explicit_dir);
   if (!env_override.empty()) search.push_back(env_override);
-  search.push_back(base_dir / "vita_firmware");
-  if (!cwd.empty()) {
-    search.push_back(cwd / "vita_firmware");
-    search.push_back(cwd / "roms" / "vita_firmware");
-  }
-  if (!parent.empty()) {
-    search.push_back(parent / "vita_firmware");
-    search.push_back(parent / "roms" / "vita_firmware");
-  }
+  for (const auto& d : app.firmware_dirs) search.push_back(d);
   std::error_code ec;
   for (const std::filesystem::path& d : search)
     if (!d.empty() && std::filesystem::exists(d / "PSVUPDAT.PUP", ec)) return d;
   return {};
 }
 
+inline std::filesystem::path FindFirmwareDir(const std::string& explicit_dir, const std::filesystem::path& base,
+                                             const std::filesystem::path& cwd, const std::string& env_override = {}) {
+  return FindFirmwareDir(explicit_dir, path_util::ResolveAppPaths({}, base, cwd), env_override);
+}
+
+inline bool HasVitaFirmware(const std::filesystem::path& vita_dir, const path_util::AppPaths& app,
+                            const std::string& env_override = {}) {
+  std::error_code ec;
+  return std::filesystem::exists(vita_dir / "vs0", ec) || !FindFirmwareDir("", app, env_override).empty();
+}
+
 // Link (or copy) Vita Firmware .pup files into system/vita3k/ under the names Vita3K reads (firmware.pup / font.pup).
 inline bool PlaceFirmware(const std::filesystem::path& vita_dir, const std::string& explicit_dir,
-                          const std::filesystem::path& base, const std::filesystem::path& cwd,
-                          const std::string& env_override = {}) {
-  const std::filesystem::path src = FindFirmwareDir(explicit_dir, base, cwd, env_override);
+                          const path_util::AppPaths& app, const std::string& env_override = {}) {
+  const std::filesystem::path src = FindFirmwareDir(explicit_dir, app, env_override);
   if (src.empty()) return false;
   std::error_code ec;
   std::filesystem::create_directories(vita_dir, ec);
@@ -143,6 +168,12 @@ inline bool PlaceFirmware(const std::filesystem::path& vita_dir, const std::stri
     std::fprintf(stderr, "firmware: %s -> %s%s\n", from, (vita_dir / to).string().c_str(), ec ? " (failed)" : "");
   }
   return linked_any || std::filesystem::exists(vita_dir / "firmware.pup", ec);
+}
+
+inline bool PlaceFirmware(const std::filesystem::path& vita_dir, const std::string& explicit_dir,
+                          const std::filesystem::path& base, const std::filesystem::path& cwd,
+                          const std::string& env_override = {}) {
+  return PlaceFirmware(vita_dir, explicit_dir, path_util::ResolveAppPaths({}, base, cwd), env_override);
 }
 
 // Prompt Patching: rewrite Vita button symbols into Xbox names, fitting into `room` bytes; empty if it can't fit.

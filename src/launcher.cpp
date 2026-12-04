@@ -55,6 +55,7 @@
 #include "steam_shortcut.h"
 #include "settings.h"
 #include "t3k_compress.h"
+#include "txk_persist.h"
 #include "vita_pkg.h"
 
 namespace fs = std::filesystem;
@@ -607,7 +608,8 @@ T3kDisc FindT3kDisc(const path_util::AppPaths& app) {
 // The game files each program needs (searched as the program itself searches: next to it and in game/, or on macOS
 // .app bundles in <parent-of-.app>/game and ~/Library/Application Support/TempestCollection/game). Empty when they are
 // there, else the launcher's help lines: what is missing and where it goes. The collection ships without them.
-std::vector<std::string> MissingGameFiles(const std::string& id, const path_util::AppPaths& app, std::string* status) {
+std::vector<std::string> MissingGameFiles(const std::string& id, const path_util::AppPaths& app,
+                                          const fs::path& vita_system_dir, std::string* status) {
   const fs::path& base = app.resources_dir;
   const fs::path& game_dir = app.default_game_dir;
   const std::vector<fs::path>& dirs = app.game_dirs;
@@ -641,19 +643,19 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
             "    " + PathUtf8(game_dir), "(on its first start the launcher offers to compress it: 743 -> 196 MB)"};
   }
   if (id == "txk") {
-    auto is_game = [](const fs::directory_entry& e) {
-      return e.is_directory() && e.path().filename().string().rfind("PCS", 0) == 0 &&
-             fs::exists(e.path() / "eboot.bin") && fs::exists(e.path() / "sce_sys" / "param.sfo");
-    };
-    // A Vitamin dump (the old dumper adds its loader sce_module\steroid.suprx): Vita3K refuses that module ("You're
-    // trying to load a vitamin dump") and the game crashes at once. Only flagged when no other game folder is there.
-    auto vitamin = [](const fs::directory_entry& e) { return fs::exists(e.path() / "sce_module" / "steroid.suprx"); };
-    bool game = any([&](const fs::directory_entry& e) { return is_game(e) && !vitamin(e); });
+    bool game = any([](const fs::directory_entry& e) {
+      std::error_code ec;
+      return e.is_directory(ec) && txk_persist::IsTxkUnpackedDir(e.path());
+    });
+    if (!game) {
+      std::error_code ec;
+      if (const char* env = std::getenv("TXK_GAME"); env && *env && fs::exists(Utf8Path(env), ec)) game = true;
+    }
     if (!game) {   // TxK's PSN package (any region; vita_pkg.h): fine with its licence beside it (or installed)
       vitapkg::Info info;
       const fs::path pkg = vitapkg::FindTxK(dirs, &info);
       if (!pkg.empty()) {
-        if (!vitapkg::FindLicence(pkg, info, base / "system" / "vita3k").empty()) {
+        if (!vitapkg::FindLicence(pkg, info, vita_system_dir).empty()) {
           game = true;
         } else {
           const std::string stem = pkg.stem().string();
@@ -665,14 +667,17 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
         }
       }
     }
-    if (!game && any([&](const fs::directory_entry& e) { return is_game(e) && vitamin(e); })) {
+    if (!game && any([](const fs::directory_entry& e) {
+          std::error_code ec;
+          return e.is_directory(ec) && txk_persist::IsTxkVitaminDump(e.path());
+        })) {
       if (status) *status = "unsupported game dump";
       return {"A Vitamin dump (sce_module\\steroid.suprx): Vita3K can't run it.",
               "Make a NoNpDrm / FAGDec dump (or use the .pkg + zRIF key)",
               "and put its folder (e.g. PCSB00494) in the game folder:", "    " + PathUtf8(game_dir)};
     }
-    const bool firmware = fs::exists(base / "system" / "vita3k" / "vs0") ||
-                          fs::exists(base / "vita_firmware" / "PSVUPDAT.PUP");
+    const char* fw_env = std::getenv("TXK_FIRMWARE");
+    const bool firmware = txk_persist::HasVitaFirmware(vita_system_dir, app, fw_env ? fw_env : "");
     std::vector<std::string> help;
 #ifdef _WIN32
     constexpr const char* kSep = "\\";
@@ -692,9 +697,19 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
   return {};
 }
 
-std::vector<Game> MakeGames(const path_util::AppPaths& app) {
+fs::path LauncherVitaSystemDir(const path_util::AppPaths& app, const std::string& userdata_arg) {
+#ifndef _WIN32
+  if (!userdata_arg.empty()) return Utf8Path(userdata_arg) / "system" / "vita3k";
+#else
+  (void)userdata_arg;
+#endif
+  return app.system_dir / "vita3k";
+}
+
+std::vector<Game> MakeGames(const path_util::AppPaths& app, const std::string& userdata_arg = {}) {
   const fs::path& base = app.resources_dir;
   const fs::path& exe_dir = app.exe_dir;
+  const fs::path vita_system_dir = LauncherVitaSystemDir(app, userdata_arg);
 #ifdef _WIN32
   std::vector<Game> g = {
       {"t81", "TEMPEST", "1981 - ARCADE", "ATARI - DAVE THEURER", Kind::Program, "t81.exe", ""},
@@ -729,7 +744,7 @@ std::vector<Game> MakeGames(const path_util::AppPaths& app) {
     else if (x.kind == Kind::Program && !fs::exists(exe_dir / x.target)) x.status = std::string(x.target) + " not found";
     else if (x.kind == Kind::Program) {
       std::string status = "game files needed";
-      if (!(x.help = MissingGameFiles(x.id, app, &status)).empty()) x.status = status;
+      if (!(x.help = MissingGameFiles(x.id, app, vita_system_dir, &status)).empty()) x.status = status;
     }
 #ifdef _WIN32
     else if (x.kind == Kind::Steam) {
@@ -953,6 +968,7 @@ int main(int argc, char** argv) {
   if (app.is_bundle) {
     std::error_code ec;
     fs::create_directories(app.default_game_dir, ec);
+    fs::create_directories(app.default_firmware_dir, ec);
   }
   const fs::path sndfile_hint =
 #ifdef _WIN32
@@ -1010,7 +1026,7 @@ int main(int argc, char** argv) {
   // The list (again after a game, or when hide_missing changes): the selection stays on the same game if it is there.
   auto reload_games = [&] {
     const std::string was = sel < int(games.size()) ? games[sel].id : "t2k";   // (at start: Tempest 2000)
-    std::vector<Game> all = MakeGames(app), shown;
+    std::vector<Game> all = MakeGames(app, userdata_arg), shown;
     if (settings::Num("hide_missing", 0) != 0)
       for (Game& g : all)
         if (!Missing(g)) shown.push_back(g);
@@ -1025,7 +1041,7 @@ int main(int argc, char** argv) {
   {
     const fs::path snd = fs::exists(base / "sounds") ? base / "sounds" : repo_parent / "art" / "sounds";
     std::vector<std::string> ids;
-    for (const Game& g : MakeGames(app)) ids.push_back(g.id);   // (every game: hidden ones may come back)
+    for (const Game& g : MakeGames(app, userdata_arg)) ids.push_back(g.id);   // (every game: hidden ones may come back)
     const int n = lsound::Init(snd, ids);
     if (!shot.empty()) std::fprintf(stderr, "launcher: %d sound stings from %s\n", n, snd.string().c_str());
   }
