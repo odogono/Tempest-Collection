@@ -5,7 +5,8 @@
 #
 # Usage:
 #   bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] \
-#     [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--out=PATH]
+#     [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] \
+#     [--notarize] [--out=PATH]
 #
 # Environment overrides:
 #   BUILD_DIR                 CMake build directory (default: $ROOT/build)
@@ -16,7 +17,12 @@
 #   TXK_CORE_PATH             Path to vita3k_libretro.dylib (default: $VITA3K_BUILD_DIR/lib/Release or $BUILD_DIR)
 #   TXK_MOLTENVK_PATH         Path to pinned libMoltenVK.dylib (default: $VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS or $BUILD_DIR)
 #   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: $ROOT/build_libsndfile/libsndfile.1.dylib, else Homebrew)
-#   CODESIGN_IDENTITY         codesign signing identity (default: "-" for ad-hoc signing)
+#   CODESIGN_IDENTITY         codesign signing identity (default: "-" for ad-hoc signing; non-"-" enables Hardened Runtime + --timestamp and signs .dmg)
+#   NOTARY_KEYCHAIN_PROFILE   notarytool keychain profile name for --notarize (takes precedence over ASC API key vars)
+#   NOTARY_KEYCHAIN           Optional keychain path passed via --keychain alongside NOTARY_KEYCHAIN_PROFILE
+#   NOTARY_KEY_PATH           Path to App Store Connect API .p8 key file for --notarize (requires NOTARY_KEY_ID and NOTARY_ISSUER_ID)
+#   NOTARY_KEY_ID             App Store Connect API Key ID for --notarize
+#   NOTARY_ISSUER_ID          App Store Connect API Issuer UUID for --notarize
 #   MACOSX_DEPLOYMENT_TARGET  Target minimum macOS version for built binaries (default: 13.3)
 #   APP_VERSION               CFBundleShortVersionString / CFBundleVersion (default: root VERSION file, else latest v* git tag)
 #   APP_BUNDLE_ID             CFBundleIdentifier (default: io.github.odogono.TempestCollection)
@@ -73,6 +79,7 @@ ALLOW_MISSING_MAME=0
 ALLOW_MISSING_VITA3K=0
 STRICT_MINOS=0
 HARDENED_RUNTIME=0
+NOTARIZE=0
 for arg in "$@"; do
   case "$arg" in
     --skip-build) SKIP_BUILD=1 ;;
@@ -83,14 +90,46 @@ for arg in "$@"; do
     --allow-missing-vita3k) ALLOW_MISSING_VITA3K=1 ;;
     --strict-minos) STRICT_MINOS=1 ;;
     --hardened-runtime) HARDENED_RUNTIME=1 ;;
+    --notarize) NOTARIZE=1; STRICT_MINOS=1 ;;
     --out=*) APP_OUT="${arg#--out=}" ;;
     *)
       echo "error: unknown option: $arg" >&2
-      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--out=PATH]" >&2
+      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--notarize] [--out=PATH]" >&2
       exit 1
       ;;
   esac
 done
+
+NOTARY_AUTH_ARGS=()
+if [ "$NOTARIZE" = "1" ]; then
+  if [ -z "$CODESIGN_IDENTITY" ] || [ "$CODESIGN_IDENTITY" = "-" ]; then
+    echo "error: --notarize requires a Developer ID CODESIGN_IDENTITY (cannot use ad-hoc '-')" >&2
+    exit 1
+  fi
+  if [ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]; then
+    NOTARY_AUTH_ARGS=(--keychain-profile "$NOTARY_KEYCHAIN_PROFILE")
+    if [ -n "${NOTARY_KEYCHAIN:-}" ]; then
+      NOTARY_AUTH_ARGS+=(--keychain "$NOTARY_KEYCHAIN")
+    fi
+  elif [ -n "${NOTARY_KEY_PATH:-}" ] || [ -n "${NOTARY_KEY_ID:-}" ] || [ -n "${NOTARY_ISSUER_ID:-}" ]; then
+    MISSING_ASC=()
+    [ -z "${NOTARY_KEY_PATH:-}" ] && MISSING_ASC+=(NOTARY_KEY_PATH)
+    [ -z "${NOTARY_KEY_ID:-}" ] && MISSING_ASC+=(NOTARY_KEY_ID)
+    [ -z "${NOTARY_ISSUER_ID:-}" ] && MISSING_ASC+=(NOTARY_ISSUER_ID)
+    if [ "${#MISSING_ASC[@]}" -gt 0 ]; then
+      echo "error: --notarize App Store Connect API key auth is missing: ${MISSING_ASC[*]}" >&2
+      exit 1
+    fi
+    if [ ! -f "$NOTARY_KEY_PATH" ]; then
+      echo "error: NOTARY_KEY_PATH file does not exist: $NOTARY_KEY_PATH" >&2
+      exit 1
+    fi
+    NOTARY_AUTH_ARGS=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+  else
+    echo "error: --notarize requires NOTARY_KEYCHAIN_PROFILE or App Store Connect API key env vars (NOTARY_KEY_PATH, NOTARY_KEY_ID, NOTARY_ISSUER_ID)" >&2
+    exit 1
+  fi
+fi
 
 # Validate --out before touching anything on disk.
 APP_OUT="${APP_OUT%/}"
@@ -600,10 +639,16 @@ TxK Vita firmware (free from Sony):
 Settings, saves, save states, and Vita3K core data are stored outside the app bundle in:
   ~/Library/Application Support/TempestCollection/userdata/
   ~/Library/Application Support/TempestCollection/system/
+EOF
+if [ "$NOTARIZE" = "0" ]; then
+  cat >> "$RES_DIR/README.txt" <<'EOF'
 
 First launch (ad-hoc signed build):
   If macOS Gatekeeper warns about an unidentified developer, right-click TempestCollection.app -> Open
   (or run: xattr -dr com.apple.quarantine TempestCollection.app).
+EOF
+fi
+cat >> "$RES_DIR/README.txt" <<'EOF'
 
 Controls:
   Esc / Back (View) opens each game's settings menu (where buttons can be remapped).
@@ -649,11 +694,13 @@ PY
 SIGN_OPTS=(--force --sign "$CODESIGN_IDENTITY")
 TXK_ENTITLEMENTS="$TXK_ENTITLEMENTS_SRC"
 ADHOC_DL_ENTITLEMENTS=""
-if [ "$HARDENED_RUNTIME" = "1" ]; then
+if [ "$CODESIGN_IDENTITY" != "-" ]; then
+  HARDENED_RUNTIME=1
+  SIGN_OPTS+=(--options runtime --timestamp)
+elif [ "$HARDENED_RUNTIME" = "1" ]; then
   SIGN_OPTS+=(--options runtime)
-  if [ "$CODESIGN_IDENTITY" = "-" ]; then
-    TXK_ENTITLEMENTS="$STAGE_TMP/txk-adhoc-runtime.entitlements"
-    python3 - "$TXK_ENTITLEMENTS_SRC" "$TXK_ENTITLEMENTS" <<'PY'
+  TXK_ENTITLEMENTS="$STAGE_TMP/txk-adhoc-runtime.entitlements"
+  python3 - "$TXK_ENTITLEMENTS_SRC" "$TXK_ENTITLEMENTS" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as f:
     data = plistlib.load(f)
@@ -661,9 +708,9 @@ data["com.apple.security.cs.disable-library-validation"] = True
 with open(sys.argv[2], "wb") as f:
     plistlib.dump(data, f, fmt=plistlib.FMT_XML)
 PY
-    plutil -lint "$TXK_ENTITLEMENTS" >/dev/null
-    ADHOC_DL_ENTITLEMENTS="$STAGE_TMP/adhoc-runtime-dlopen.entitlements"
-    cat > "$ADHOC_DL_ENTITLEMENTS" <<'EOF'
+  plutil -lint "$TXK_ENTITLEMENTS" >/dev/null
+  ADHOC_DL_ENTITLEMENTS="$STAGE_TMP/adhoc-runtime-dlopen.entitlements"
+  cat > "$ADHOC_DL_ENTITLEMENTS" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -673,12 +720,11 @@ PY
 </dict>
 </plist>
 EOF
-    plutil -lint "$ADHOC_DL_ENTITLEMENTS" >/dev/null
-    echo "== Hardened runtime + ad-hoc signing: enabling disable-library-validation for ad-hoc dylibs (txk also gets allow-jit)"
-  fi
+  plutil -lint "$ADHOC_DL_ENTITLEMENTS" >/dev/null
+  echo "== Hardened runtime + ad-hoc signing: enabling disable-library-validation for ad-hoc dylibs (txk also gets allow-jit)"
 fi
 
-echo "== Signing $STAGE_APP (identity: '$CODESIGN_IDENTITY', hardened-runtime: $HARDENED_RUNTIME)"
+echo "== Signing $STAGE_APP (identity: '$CODESIGN_IDENTITY', hardened-runtime: $HARDENED_RUNTIME, notarize: $NOTARIZE)"
 for dylib in "$FW_DIR"/*.dylib; do
   [ -f "$dylib" ] && codesign "${SIGN_OPTS[@]}" "$dylib"
 done
@@ -718,6 +764,33 @@ for macho in "$MACOS_DIR"/* "$FW_DIR"/*.dylib; do
     exit 1
   fi
 done
+if [ "$CODESIGN_IDENTITY" != "-" ]; then
+  for target in "$MACOS_DIR"/* "$FW_DIR"/*.dylib "$STAGE_APP"; do
+    [ -e "$target" ] || continue
+    SIGN_INFO="$(codesign -d --verbose=4 "$target" 2>&1)"
+    if ! grep -Eq 'flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' <<< "$SIGN_INFO"; then
+      echo "error: signed target is missing Hardened Runtime flag: $target" >&2
+      exit 1
+    fi
+    if ! grep -Eq '^Timestamp=' <<< "$SIGN_INFO"; then
+      echo "error: signed target is missing a sealed secure Timestamp: $target" >&2
+      exit 1
+    fi
+    TARGET_ENT="$(codesign -d --entitlements - --xml "$target" 2>/dev/null || true)"
+    if grep -q "com.apple.security.cs.disable-library-validation" <<< "$TARGET_ENT"; then
+      echo "error: unexpected com.apple.security.cs.disable-library-validation on non-ad-hoc signed target: $target" >&2
+      exit 1
+    fi
+  done
+  if [ "$NOTARIZE" = "1" ]; then
+    APP_SIGN_INFO="$(codesign -d --verbose=4 "$STAGE_APP" 2>&1)"
+    if ! grep -Eq '^Authority=Developer ID Application:' <<< "$APP_SIGN_INFO"; then
+      echo "error: --notarize requires a 'Developer ID Application' certificate; signed bundle authority does not match:" >&2
+      grep -E '^Authority=' <<< "$APP_SIGN_INFO" >&2 || true
+      exit 1
+    fi
+  fi
+fi
 if [ "$BUNDLE_TXK" = "1" ]; then
   (cd / && "$MACOS_DIR/txk" --check-runtime)
 fi
@@ -811,6 +884,60 @@ if errors:
 print(f"OK: verified arm64 slices and self-contained resolved linkage across {len(machos)} Mach-O files")
 PY
 
+notarize_and_staple() {
+  local submit_artifact="$1"
+  local staple_target="$2"
+  local label="$3"
+  local out_json="$STAGE_TMP/notary-submit-${label}.json"
+  local out_err="$STAGE_TMP/notary-submit-${label}.err"
+  local rc=0
+
+  echo "== Submitting $label to Apple notary service ($submit_artifact)"
+  xcrun notarytool submit "$submit_artifact" "${NOTARY_AUTH_ARGS[@]}" --wait --output-format json >"$out_json" 2>"$out_err" || rc=$?
+
+  local parsed status sub_id msg
+  parsed="$(python3 - "$out_json" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+except Exception:
+    data = {}
+print(data.get("status", ""))
+print(data.get("id", ""))
+print(data.get("message", ""))
+PY
+)"
+  status="$(sed -n '1p' <<< "$parsed")"
+  sub_id="$(sed -n '2p' <<< "$parsed")"
+  msg="$(sed -n '3p' <<< "$parsed")"
+
+  if [ "$rc" -ne 0 ] || [ "$status" != "Accepted" ]; then
+    echo "error: notarization failed for $label (exit=$rc, status='${status:-unknown}', id='${sub_id:-none}', message='${msg:-}')" >&2
+    [ -s "$out_err" ] && cat "$out_err" >&2
+    [ -s "$out_json" ] && cat "$out_json" >&2
+    if [ -n "$sub_id" ]; then
+      echo "== Fetching notarytool log for submission $sub_id" >&2
+      xcrun notarytool log "$sub_id" "${NOTARY_AUTH_ARGS[@]}" >&2 || true
+    fi
+    exit 1
+  fi
+
+  echo "== Stapling and validating notarization ticket on $staple_target (submission $sub_id)"
+  xcrun stapler staple "$staple_target"
+  xcrun stapler validate "$staple_target"
+}
+
+if [ "$NOTARIZE" = "1" ]; then
+  NOTARY_APP_ZIP="$STAGE_TMP/notary-app.zip"
+  rm -f "$NOTARY_APP_ZIP"
+  ditto -c -k --sequesterRsrc --keepParent "$STAGE_APP" "$NOTARY_APP_ZIP"
+  notarize_and_staple "$NOTARY_APP_ZIP" "$STAGE_APP" "app"
+  rm -f "$NOTARY_APP_ZIP"
+  echo "== Assessing Gatekeeper policy on $STAGE_APP"
+  spctl --assess --type execute --verbose=4 "$STAGE_APP"
+fi
+
 # 10. Atomically swap verified staging bundle into final --out destination.
 if [ -d "$APP_OUT" ]; then
   BACKUP_APP="$STAGE_TMP/prev_backup.app"
@@ -845,6 +972,21 @@ if [ "$MAKE_DMG" = "1" ]; then
   ln -s /Applications "$DMG_STAGE/Applications"
   cp "$APP_OUT/Contents/Resources/README.txt" "$DMG_STAGE/README.txt"
   hdiutil create -volname "Tempest Collection" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_TMP" >/dev/null
+  if [ "$CODESIGN_IDENTITY" != "-" ]; then
+    echo "== Signing $DMG_TMP (identity: '$CODESIGN_IDENTITY')"
+    codesign --force --sign "$CODESIGN_IDENTITY" --timestamp "$DMG_TMP"
+    codesign --verify --verbose=2 "$DMG_TMP"
+    DMG_SIGN_INFO="$(codesign -d --verbose=4 "$DMG_TMP" 2>&1)"
+    if ! grep -Eq '^Timestamp=' <<< "$DMG_SIGN_INFO"; then
+      echo "error: signed DMG is missing a sealed secure Timestamp: $DMG_TMP" >&2
+      exit 1
+    fi
+  fi
+  if [ "$NOTARIZE" = "1" ]; then
+    notarize_and_staple "$DMG_TMP" "$DMG_TMP" "dmg"
+    echo "== Assessing Gatekeeper policy on $DMG_TMP"
+    spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_TMP"
+  fi
   mv -f "$DMG_TMP" "$DMG_PATH"
   DMG_SIZE="$(du -sh "$DMG_PATH" | awk '{print $1}')"
   echo "OK: release dmg $DMG_PATH ($DMG_SIZE)"

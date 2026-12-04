@@ -178,6 +178,10 @@ if(BUILD_TESTING)
   target_link_libraries(launcher_util_test PRIVATE SDL3::SDL3-static)
   target_compile_definitions(launcher_util_test PRIVATE _CRT_SECURE_NO_WARNINGS)
   add_test(NAME launcher_util COMMAND launcher_util_test)
+
+  if(APPLE)
+    add_test(NAME macos_package_signing COMMAND bash "${CMAKE_SOURCE_DIR}/tests/test_package_macos_signing.sh")
+  endif()
 endif()
 
 # TxK (PS Vita): Vita3K libretro core loaded at run time (tools/build_vita3k.sh on macOS ->
