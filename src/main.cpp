@@ -109,11 +109,9 @@ bool WriteWav(const std::string& path, const std::vector<int16_t>& s, uint32_t r
 
 std::string FindRom(const std::string& given, const char* title_word, const path_util::AppPaths& app_paths) {
   if (!given.empty()) return given;
-  // Next to the exe / bundle game folders, then the working folder: the first image of the game found.
-  std::vector<fs::path> dirs = app_paths.game_dirs;
   std::error_code cwd_ec;
   const fs::path cwd = fs::current_path(cwd_ec);
-  if (!cwd_ec && !cwd.empty() && path_util::CleanDir(cwd) != fs::path("/")) path_util::PushUniqueDir(dirs, cwd);
+  const std::vector<fs::path> dirs = path_util::BuildGameSearchDirs(app_paths, cwd_ec ? fs::path{} : cwd);
   for (auto& d : dirs) {
     std::error_code ec;
     for (auto& e : fs::directory_iterator(d, ec)) {

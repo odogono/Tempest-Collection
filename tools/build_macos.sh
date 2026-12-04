@@ -72,6 +72,14 @@ if command -v ccache >/dev/null 2>&1; then
   CCACHE_ARGS+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 fi
 
+if [ -f "$BUILD_DIR/CMakeCache.txt" ] && [ "$RECONFIGURE" = "0" ]; then
+  CACHED_TARGET="$(grep '^CMAKE_OSX_DEPLOYMENT_TARGET:' "$BUILD_DIR/CMakeCache.txt" | head -n 1 | cut -d= -f2- || true)"
+  if [ "$CACHED_TARGET" != "$DEPLOY_TARGET" ]; then
+    echo "== Reconfiguring $BUILD_DIR (CMAKE_OSX_DEPLOYMENT_TARGET '${CACHED_TARGET:-<unset>}' -> '$DEPLOY_TARGET')"
+    RECONFIGURE=1
+  fi
+fi
+
 if [ ! -f "$BUILD_DIR/build.ninja" ] || [ "$RECONFIGURE" = "1" ]; then
   echo "== Configuring CMake in $BUILD_DIR (arm64, macOS >= $DEPLOY_TARGET)"
   cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \

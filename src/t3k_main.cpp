@@ -28,17 +28,10 @@ using namespace tempest_native;
 namespace fs=std::filesystem;
 std::string FindDisc(const std::string& given, const path_util::AppPaths& app) {
   if (!given.empty()) return given;
-  std::vector<fs::path> dirs = app.game_dirs;
-  std::error_code ec;
-  const fs::path cwd = fs::current_path(ec);
-  if (!app.is_bundle) {
-    const fs::path parent = path_util::BaseParent(app.resources_dir);
-    path_util::PushUniqueDir(dirs, cwd);
-    path_util::PushUniqueDir(dirs, cwd / "Nuance_067");
-    path_util::PushUniqueDir(dirs, parent / "Nuance_067");
-  } else if (!ec && !cwd.empty() && path_util::CleanDir(cwd) != fs::path("/")) {
-    path_util::PushUniqueDir(dirs, cwd);
-  }
+  std::error_code cwd_ec;
+  const fs::path cwd = fs::current_path(cwd_ec);
+  const std::vector<fs::path> dirs =
+      path_util::BuildGameSearchDirs(app, cwd_ec ? fs::path{} : cwd, {"Nuance_067"}, {"Nuance_067"});
   // the compressed image (tools/t3k_compress.py) wins over an .iso / .mdf in the same folder
   for (auto& d : dirs) {
     std::error_code de;

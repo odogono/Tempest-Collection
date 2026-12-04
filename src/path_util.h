@@ -114,6 +114,44 @@ inline void PushUniqueDir(std::vector<std::filesystem::path>& out, const std::fi
   out.push_back(clean);
 }
 
+inline bool IsUsableCwd(const std::filesystem::path& cwd) {
+  return !cwd.empty() && CleanDir(cwd) != std::filesystem::path("/");
+}
+
+// Build ordered game search directories:
+// - Bundled (.app): portable <parent-of-.app>/game, ~/Library/Application Support/TempestCollection/game, then optional
+//   non-root cwd (+ cwd subdirs) for CLI launches from a working folder.
+// - Non-bundled (build/ or Windows): exact legacy precedence — base, base/game, cwd (+ cwd subdirs), parent,
+//   parent/game (+ parent subdirs) — so a CLI launch from a separate game folder keeps working-directory priority.
+inline std::vector<std::filesystem::path> BuildGameSearchDirs(
+    const AppPaths& app, const std::filesystem::path& cwd,
+    const std::vector<std::filesystem::path>& cwd_subdirs = {},
+    const std::vector<std::filesystem::path>& parent_subdirs = {}, bool include_cwd_root = true) {
+  std::vector<std::filesystem::path> out;
+  if (app.is_bundle) {
+    for (const auto& d : app.game_dirs) PushUniqueDir(out, d);
+    if (IsUsableCwd(cwd)) {
+      const std::filesystem::path c = CleanDir(cwd);
+      if (include_cwd_root) PushUniqueDir(out, c);
+      for (const auto& sub : cwd_subdirs) PushUniqueDir(out, c / sub);
+    }
+    return out;
+  }
+  const std::filesystem::path base_dir = CleanDir(app.resources_dir);
+  const std::filesystem::path parent = base_dir.parent_path();
+  PushUniqueDir(out, base_dir);
+  PushUniqueDir(out, base_dir / "game");
+  if (!cwd.empty()) {
+    const std::filesystem::path c = CleanDir(cwd);
+    if (include_cwd_root) PushUniqueDir(out, c);
+    for (const auto& sub : cwd_subdirs) PushUniqueDir(out, c / sub);
+  }
+  PushUniqueDir(out, parent);
+  PushUniqueDir(out, parent / "game");
+  for (const auto& sub : parent_subdirs) PushUniqueDir(out, parent / sub);
+  return out;
+}
+
 inline AppPaths ResolveAppPaths(const std::filesystem::path& exe_path, const std::filesystem::path& base_path,
                                 const std::filesystem::path& cwd = {}, const std::string& home_override = {}) {
   AppPaths r;
@@ -136,8 +174,7 @@ inline AppPaths ResolveAppPaths(const std::filesystem::path& exe_path, const std
     // Portable <dir-containing-.app>/game first, then ~/Library/Application Support/TempestCollection/game.
     PushUniqueDir(r.game_dirs, beside_bundle / "game");
     PushUniqueDir(r.game_dirs, r.default_game_dir);
-    // If launched from a non-root CLI working directory, also probe cwd/game (Finder launches with cwd = "/").
-    if (!cwd.empty() && CleanDir(cwd) != std::filesystem::path("/")) PushUniqueDir(r.game_dirs, CleanDir(cwd) / "game");
+    if (IsUsableCwd(cwd)) PushUniqueDir(r.game_dirs, CleanDir(cwd) / "game");
   } else {
     const std::filesystem::path parent = r.resources_dir.parent_path();
     r.userdata_dir = r.resources_dir / "userdata";
@@ -228,26 +265,8 @@ inline std::vector<std::filesystem::path> GameSearchDirs(const std::filesystem::
                                                          const std::filesystem::path& exe_path = {},
                                                          const std::string& home_override = {}) {
   const AppPaths app = ResolveAppPaths(exe_path, base, cwd, home_override);
-  if (app.is_bundle) {
-    std::vector<std::filesystem::path> out = app.game_dirs;
-    if (!cwd.empty() && CleanDir(cwd) != std::filesystem::path("/")) {
-      PushUniqueDir(out, CleanDir(cwd));
-      PushUniqueDir(out, CleanDir(cwd) / "roms" / roms_subdir);
-    }
-    return out;
-  }
-  const std::filesystem::path base_dir = CleanDir(base);
-  const std::filesystem::path parent = base_dir.parent_path();
-  return {
-      base_dir,
-      base_dir / "game",
-      cwd,
-      cwd / "game",
-      cwd / "roms" / roms_subdir,
-      parent,
-      parent / "game",
-      parent / "roms" / roms_subdir,
-  };
+  const std::filesystem::path roms_rel = std::filesystem::path("roms") / roms_subdir;
+  return BuildGameSearchDirs(app, cwd, {"game", roms_rel}, {roms_rel}, true);
 }
 
 inline std::string ReadFile(const std::filesystem::path& p) {

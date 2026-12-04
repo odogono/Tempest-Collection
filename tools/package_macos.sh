@@ -4,20 +4,23 @@
 # firmware, or user saves).
 #
 # Usage:
-#   bash tools/package_macos.sh [--skip-build] [--zip|--release] [--no-libsndfile] [--allow-missing-mame] [--out=PATH]
+#   bash tools/package_macos.sh [--skip-build] [--zip|--release] [--no-libsndfile] [--allow-missing-mame] [--strict-minos] [--out=PATH]
 #
 # Environment overrides:
 #   BUILD_DIR                 CMake build directory (default: $ROOT/build)
-#   T81_CORE_PATH             Path to tempest_libretro.dylib (default: $BUILD_DIR/tempest_libretro.dylib or third_party/mame-libretro/tempest_libretro.dylib)
-#   LIBSNDFILE_PATH           Explicit path to libsndfile.1.dylib (default: auto-detected from Homebrew)
-#   MACOSX_DEPLOYMENT_TARGET  macOS minimum deployment target (default: 13.0)
-#   APP_VERSION               CFBundleShortVersionString / CFBundleVersion (default: 1.4.0)
+#   MAME_SRC_DIR              Patched mame-libretro checkout (default: $ROOT/third_party/mame-libretro)
+#   T81_CORE_PATH             Path to tempest_libretro.dylib (default: $BUILD_DIR/tempest_libretro.dylib or $MAME_SRC_DIR/tempest_libretro.dylib)
+#   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: auto-detected from Homebrew)
+#   MACOSX_DEPLOYMENT_TARGET  Target minimum macOS version for built binaries (default: 13.0)
+#   APP_VERSION               CFBundleShortVersionString / CFBundleVersion (default: latest v* git tag or 1.4.0)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+MAME_SRC_DIR="${MAME_SRC_DIR:-$ROOT/third_party/mame-libretro}"
 DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
-APP_VERSION="${APP_VERSION:-1.4.0}"
+DEFAULT_VER="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v*' 2>/dev/null | sed 's/^v//' || true)"
+APP_VERSION="${APP_VERSION:-${DEFAULT_VER:-1.4.0}}"
 APP_OUT="$ROOT/dist/TempestCollection.app"
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -35,27 +38,49 @@ SKIP_BUILD=0
 MAKE_ZIP=0
 NO_LIBSNDFILE=0
 ALLOW_MISSING_MAME=0
+STRICT_MINOS=0
 for arg in "$@"; do
   case "$arg" in
     --skip-build) SKIP_BUILD=1 ;;
     --zip|--release) MAKE_ZIP=1 ;;
     --no-libsndfile) NO_LIBSNDFILE=1 ;;
     --allow-missing-mame) ALLOW_MISSING_MAME=1 ;;
+    --strict-minos) STRICT_MINOS=1 ;;
     --out=*) APP_OUT="${arg#--out=}" ;;
     *)
       echo "error: unknown option: $arg" >&2
-      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--no-libsndfile] [--allow-missing-mame] [--out=PATH]" >&2
+      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--no-libsndfile] [--allow-missing-mame] [--strict-minos] [--out=PATH]" >&2
       exit 1
       ;;
   esac
 done
+
+# Validate --out before touching anything on disk.
+APP_OUT="${APP_OUT%/}"
+if [ -z "$APP_OUT" ] || [ "$APP_OUT" = "/" ] || [ "$APP_OUT" = "." ] || [ "$APP_OUT" = ".." ]; then
+  echo "error: invalid --out destination: '$APP_OUT'" >&2
+  exit 1
+fi
+case "$APP_OUT" in
+  *.app) ;;
+  *)
+    echo "error: --out destination must end in .app (got: '$APP_OUT')" >&2
+    exit 1
+    ;;
+esac
+if [ -e "$APP_OUT" ]; then
+  if [ ! -d "$APP_OUT" ] || [ ! -f "$APP_OUT/Contents/Info.plist" ]; then
+    echo "error: refusing to overwrite '$APP_OUT' (exists and is not an .app bundle with Contents/Info.plist)" >&2
+    exit 1
+  fi
+fi
 
 if [ "$SKIP_BUILD" = "0" ]; then
   BUILD_FLAGS=()
   if [ "$ALLOW_MISSING_MAME" = "1" ]; then
     BUILD_FLAGS+=(--skip-cores)
   fi
-  BUILD_DIR="$BUILD_DIR" MACOSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
+  BUILD_DIR="$BUILD_DIR" MAME_SRC_DIR="$MAME_SRC_DIR" MACOSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
     bash "$ROOT/tools/build_macos.sh" ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
 fi
 
@@ -66,13 +91,13 @@ for bin in tempest t2k t3k t81; do
   fi
 done
 
-# Locate tempest_libretro.dylib.
+# Locate tempest_libretro.dylib (honoring T81_CORE_PATH and MAME_SRC_DIR).
 MAME_CORE="${T81_CORE_PATH:-}"
 if [ -z "$MAME_CORE" ]; then
   if [ -f "$BUILD_DIR/tempest_libretro.dylib" ]; then
     MAME_CORE="$BUILD_DIR/tempest_libretro.dylib"
-  elif [ -f "$ROOT/third_party/mame-libretro/tempest_libretro.dylib" ]; then
-    MAME_CORE="$ROOT/third_party/mame-libretro/tempest_libretro.dylib"
+  elif [ -f "$MAME_SRC_DIR/tempest_libretro.dylib" ]; then
+    MAME_CORE="$MAME_SRC_DIR/tempest_libretro.dylib"
   fi
 fi
 if [ -z "$MAME_CORE" ] || [ ! -f "$MAME_CORE" ]; then
@@ -80,12 +105,12 @@ if [ -z "$MAME_CORE" ] || [ ! -f "$MAME_CORE" ]; then
     echo "warning: packaging without tempest_libretro.dylib (--allow-missing-mame)" >&2
     MAME_CORE=""
   else
-    echo "error: tempest_libretro.dylib not found (build with 'bash tools/build_mame.sh', set T81_CORE_PATH=..., or pass --allow-missing-mame)" >&2
+    echo "error: tempest_libretro.dylib not found (build with 'bash tools/build_mame.sh', set T81_CORE_PATH=... / MAME_SRC_DIR=..., or pass --allow-missing-mame)" >&2
     exit 1
   fi
 fi
 
-# Locate libsndfile.1.dylib (unless --no-libsndfile).
+# Locate libsndfile dylib (unless --no-libsndfile).
 SNDFILE_SRC="${LIBSNDFILE_PATH:-}"
 if [ "$NO_LIBSNDFILE" = "0" ] && [ -z "$SNDFILE_SRC" ]; then
   for cand in \
@@ -108,13 +133,18 @@ if [ "$NO_LIBSNDFILE" = "0" ] && { [ -z "$SNDFILE_SRC" ] || [ ! -f "$SNDFILE_SRC
   exit 1
 fi
 
-CONTENTS="$APP_OUT/Contents"
+# Assemble and verify in a same-filesystem staging directory so an existing --out bundle is replaced atomically on full success.
+OUT_PARENT="$(dirname "$APP_OUT")"
+mkdir -p "$OUT_PARENT"
+STAGE_TMP="$(mktemp -d "$OUT_PARENT/.tempest_stage.XXXXXX")"
+trap 'rm -rf "$STAGE_TMP"' EXIT
+STAGE_APP="$STAGE_TMP/$(basename "$APP_OUT")"
+CONTENTS="$STAGE_APP/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 FW_DIR="$CONTENTS/Frameworks"
 RES_DIR="$CONTENTS/Resources"
 
-echo "== Assembling $APP_OUT"
-rm -rf "$APP_OUT"
+echo "== Assembling $APP_OUT (staged in $STAGE_APP)"
 mkdir -p "$MACOS_DIR" "$FW_DIR" "$RES_DIR"
 
 # 1. Executables in Contents/MacOS/.
@@ -124,7 +154,172 @@ cp "$BUILD_DIR/t3k" "$MACOS_DIR/t3k"
 cp "$BUILD_DIR/t81" "$MACOS_DIR/t81"
 chmod +x "$MACOS_DIR/TempestCollection" "$MACOS_DIR/t2k" "$MACOS_DIR/t3k" "$MACOS_DIR/t81"
 
-# 2. Info.plist.
+# 2. Generate AppIcon.icns from res/icon.png via sips + iconutil.
+if [ ! -f "$ROOT/res/icon.png" ]; then
+  echo "error: missing icon source $ROOT/res/icon.png" >&2
+  exit 1
+fi
+ICONSET="$STAGE_TMP/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for spec in \
+  "16:icon_16x16.png" \
+  "32:icon_16x16@2x.png" \
+  "32:icon_32x32.png" \
+  "64:icon_32x32@2x.png" \
+  "128:icon_128x128.png" \
+  "256:icon_128x128@2x.png" \
+  "256:icon_256x256.png" \
+  "512:icon_256x256@2x.png" \
+  "512:icon_512x512.png" \
+  "1024:icon_512x512@2x.png"; do
+  sz="${spec%%:*}"
+  fname="${spec#*:}"
+  sips -z "$sz" "$sz" "$ROOT/res/icon.png" --out "$ICONSET/$fname" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$RES_DIR/AppIcon.icns"
+
+# 3. Copy MAME core and recursively bundle + relocate libsndfile + transitive codec dylibs into Contents/Frameworks/.
+if [ -n "$MAME_CORE" ]; then
+  cp -L "$MAME_CORE" "$FW_DIR/tempest_libretro.dylib"
+  chmod u+w "$FW_DIR/tempest_libretro.dylib"
+  install_name_tool -id "@rpath/tempest_libretro.dylib" "$FW_DIR/tempest_libretro.dylib"
+fi
+
+if [ "$NO_LIBSNDFILE" = "0" ]; then
+  python3 - "$SNDFILE_SRC" "$FW_DIR" <<'PY'
+import os, shutil, subprocess, sys
+from collections import deque
+
+src_root = sys.argv[1]
+fw_dir = sys.argv[2]
+
+def is_macos_system(dep: str) -> bool:
+    return dep.startswith("/usr/lib/") or dep.startswith("/System/Library/")
+
+def list_deps(path: str):
+    out = subprocess.check_output(["otool", "-L", path], text=True)
+    deps = []
+    for line in out.splitlines()[1:]:
+        dep = line.strip().split(" ", 1)[0]
+        if dep:
+            deps.append(dep)
+    return deps
+
+def resolve_dep(dep: str, parent_src: str) -> str:
+    if os.path.exists(dep):
+        return dep
+    base = os.path.basename(dep)
+    cand = os.path.join(os.path.dirname(os.path.realpath(parent_src)), base)
+    if os.path.exists(cand):
+        return cand
+    raise SystemExit(f"error: unable to resolve dylib dependency '{dep}' referenced by '{parent_src}'")
+
+# Always store the root libsndfile dylib under the canonical filename probed by t3k_compress.cpp.
+canonical_root = "libsndfile.1.dylib"
+orig_root_names = {os.path.basename(src_root), os.path.basename(os.path.realpath(src_root))}
+bundled = {canonical_root: src_root}
+queue = deque([(canonical_root, src_root)])
+
+while queue:
+    name, src_path = queue.popleft()
+    dst_path = os.path.join(fw_dir, name)
+    if not os.path.exists(dst_path):
+        shutil.copyfile(os.path.realpath(src_path), dst_path)
+        os.chmod(dst_path, 0o755)
+    for dep in list_deps(dst_path):
+        if is_macos_system(dep):
+            continue
+        dep_base = os.path.basename(dep)
+        if dep_base == name or (name == canonical_root and dep_base in orig_root_names):
+            continue
+        if dep_base not in bundled:
+            resolved = resolve_dep(dep, src_path)
+            bundled[dep_base] = resolved
+            queue.append((dep_base, resolved))
+
+# Rewrite install IDs and inter-dylib load commands.
+for name in sorted(bundled):
+    dst_path = os.path.join(fw_dir, name)
+    subprocess.check_call(["install_name_tool", "-id", f"@rpath/{name}", dst_path])
+    for dep in list_deps(dst_path):
+        if is_macos_system(dep):
+            continue
+        dep_base = os.path.basename(dep)
+        if dep_base == name or (name == canonical_root and dep_base in orig_root_names):
+            continue
+        target_name = canonical_root if dep_base in orig_root_names else dep_base
+        target = f"@loader_path/{target_name}"
+        if dep != target:
+            subprocess.check_call(["install_name_tool", "-change", dep, target, dst_path])
+
+print(f"OK: bundled and relocated {len(bundled)} dylib(s) for libsndfile: {', '.join(sorted(bundled))}")
+PY
+fi
+
+# 4. Verify Mach-O deployment targets (minos) and compute truthful LSMinimumSystemVersion for Info.plist.
+EFFECTIVE_MINOS="$(python3 - "$STAGE_APP" "$DEPLOY_TARGET" "$STRICT_MINOS" <<'PY'
+import glob, os, re, subprocess, sys
+
+app_root, target_str, strict_flag = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+
+def parse_ver(s: str):
+    parts = [int(x) for x in s.split(".") if x.isdigit()]
+    while len(parts) < 2:
+        parts.append(0)
+    return tuple(parts[:3])
+
+def get_minos(path: str):
+    out = subprocess.check_output(["otool", "-l", path], text=True)
+    m = re.search(r"cmd LC_BUILD_VERSION.*?minos\s+([0-9]+(?:\.[0-9]+)*)", out, re.S)
+    if m:
+        return m.group(1)
+    m = re.search(r"cmd LC_VERSION_MIN_MACOSX.*?version\s+([0-9]+(?:\.[0-9]+)*)", out, re.S)
+    return m.group(1) if m else None
+
+target_ver = parse_ver(target_str)
+max_ver = target_ver
+max_str = target_str
+max_who = None
+
+macos_bins = sorted(glob.glob(os.path.join(app_root, "Contents", "MacOS", "*")))
+fw_dylibs = sorted(glob.glob(os.path.join(app_root, "Contents", "Frameworks", "*.dylib")))
+
+for path in macos_bins:
+    if not os.path.isfile(path):
+        continue
+    minos = get_minos(path)
+    if minos and parse_ver(minos) > target_ver:
+        print(
+            f"error: bundled executable {os.path.basename(path)} has minos {minos} > MACOSX_DEPLOYMENT_TARGET {target_str} "
+            f"(rebuild with 'bash tools/build_macos.sh --reconfigure')",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+for path in fw_dylibs:
+    if not os.path.isfile(path):
+        continue
+    minos = get_minos(path)
+    if minos and parse_ver(minos) > max_ver:
+        max_ver = parse_ver(minos)
+        max_str = minos
+        max_who = os.path.basename(path)
+
+if max_who is not None:
+    msg = (
+        f"bundled {max_who} requires macOS {max_str} (exceeds MACOSX_DEPLOYMENT_TARGET={target_str}); "
+        f"provide a macOS {target_str}-built LIBSNDFILE_PATH or pass --no-libsndfile for {target_str}"
+    )
+    if strict_flag:
+        print(f"error: {msg}", file=sys.stderr)
+        sys.exit(1)
+    print(f"warning: raising Info.plist LSMinimumSystemVersion from {target_str} to {max_str}: {msg}", file=sys.stderr)
+
+print(max_str)
+PY
+)"
+
+# 5. Write and lint Info.plist with truthful LSMinimumSystemVersion.
 cat > "$CONTENTS/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -151,7 +346,7 @@ cat > "$CONTENTS/Info.plist" <<EOF
   <key>CFBundleVersion</key>
   <string>${APP_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
-  <string>${DEPLOY_TARGET}</string>
+  <string>${EFFECTIVE_MINOS}</string>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
@@ -159,116 +354,7 @@ cat > "$CONTENTS/Info.plist" <<EOF
 EOF
 plutil -lint "$CONTENTS/Info.plist" >/dev/null
 
-# 3. Generate AppIcon.icns from res/icon.png via sips + iconutil.
-if [ ! -f "$ROOT/res/icon.png" ]; then
-  echo "error: missing icon source $ROOT/res/icon.png" >&2
-  exit 1
-fi
-ICON_TMP="$(mktemp -d "${TMPDIR:-/tmp}/tempest_icon.XXXXXX")"
-trap 'rm -rf "$ICON_TMP"' EXIT
-ICONSET="$ICON_TMP/AppIcon.iconset"
-mkdir -p "$ICONSET"
-for spec in \
-  "16:icon_16x16.png" \
-  "32:icon_16x16@2x.png" \
-  "32:icon_32x32.png" \
-  "64:icon_32x32@2x.png" \
-  "128:icon_128x128.png" \
-  "256:icon_128x128@2x.png" \
-  "256:icon_256x256.png" \
-  "512:icon_256x256@2x.png" \
-  "512:icon_512x512.png" \
-  "1024:icon_512x512@2x.png"; do
-  sz="${spec%%:*}"
-  fname="${spec#*:}"
-  sips -z "$sz" "$sz" "$ROOT/res/icon.png" --out "$ICONSET/$fname" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$RES_DIR/AppIcon.icns"
-
-# 4. Copy MAME core and recursively bundle + relocate libsndfile + transitive codec dylibs into Contents/Frameworks/.
-if [ -n "$MAME_CORE" ]; then
-  cp -L "$MAME_CORE" "$FW_DIR/tempest_libretro.dylib"
-  chmod u+w "$FW_DIR/tempest_libretro.dylib"
-  install_name_tool -id "@rpath/tempest_libretro.dylib" "$FW_DIR/tempest_libretro.dylib"
-fi
-
-if [ "$NO_LIBSNDFILE" = "0" ]; then
-  python3 - "$SNDFILE_SRC" "$FW_DIR" <<'PY'
-import os, shutil, subprocess, sys
-from collections import deque
-
-src_root = sys.argv[1]
-fw_dir = sys.argv[2]
-
-def is_system(dep: str) -> bool:
-    return (
-        dep.startswith("/usr/lib/")
-        or dep.startswith("/System/Library/")
-        or dep.startswith("@")
-    )
-
-def list_deps(path: str):
-    out = subprocess.check_output(["otool", "-L", path], text=True)
-    deps = []
-    for line in out.splitlines()[1:]:
-        dep = line.strip().split(" ", 1)[0]
-        if dep:
-            deps.append(dep)
-    return deps
-
-def resolve_dep(dep: str, parent_src: str) -> str:
-    if os.path.exists(dep):
-        return dep
-    # Handle @loader_path / @rpath relative to Homebrew lib dir if present.
-    base = os.path.basename(dep)
-    cand = os.path.join(os.path.dirname(os.path.realpath(parent_src)), base)
-    if os.path.exists(cand):
-        return cand
-    raise SystemExit(f"error: unable to resolve dylib dependency '{dep}' referenced by '{parent_src}'")
-
-# Map bundle filename -> original source path
-bundled = {}
-queue = deque()
-root_name = os.path.basename(src_root)
-bundled[root_name] = src_root
-queue.append((root_name, src_root))
-
-while queue:
-    name, src_path = queue.popleft()
-    dst_path = os.path.join(fw_dir, name)
-    if not os.path.exists(dst_path):
-        shutil.copyfile(os.path.realpath(src_path), dst_path)
-        os.chmod(dst_path, 0o755)
-    for dep in list_deps(dst_path):
-        if dep.startswith("/usr/lib/") or dep.startswith("/System/Library/"):
-            continue
-        dep_base = os.path.basename(dep)
-        if dep_base == name:
-            continue
-        if dep_base not in bundled:
-            resolved = resolve_dep(dep, src_path)
-            bundled[dep_base] = resolved
-            queue.append((dep_base, resolved))
-
-# Rewrite install IDs and inter-dylib load commands.
-for name in sorted(bundled):
-    dst_path = os.path.join(fw_dir, name)
-    subprocess.check_call(["install_name_tool", "-id", f"@rpath/{name}", dst_path])
-    for dep in list_deps(dst_path):
-        if dep.startswith("/usr/lib/") or dep.startswith("/System/Library/"):
-            continue
-        dep_base = os.path.basename(dep)
-        if dep_base == name:
-            continue
-        target = f"@loader_path/{dep_base}"
-        if dep != target:
-            subprocess.check_call(["install_name_tool", "-change", dep, target, dst_path])
-
-print(f"OK: bundled and relocated {len(bundled)} dylib(s) for libsndfile: {', '.join(sorted(bundled))}")
-PY
-fi
-
-# 5. Art, sound stings, Steam art, licences, and macOS README in Contents/Resources/.
+# 6. Art, sound stings, Steam art, licences, and macOS README in Contents/Resources/.
 if [ -d "$ROOT/art/panels" ]; then
   mkdir -p "$RES_DIR/art"
   for id in t81 t2k t3k sg txk t4k more; do
@@ -302,7 +388,7 @@ mkdir -p "$LIC_DIR/patches/mame-libretro"
 [ -f "$ROOT/third_party/virtualjaguar/LICENSE" ] && cp "$ROOT/third_party/virtualjaguar/LICENSE" "$LIC_DIR/Virtual Jaguar (libretro) - LICENSE.txt"
 [ -f "$ROOT/third_party/SDL/LICENSE.txt" ] && cp "$ROOT/third_party/SDL/LICENSE.txt" "$LIC_DIR/SDL 3 - LICENSE.txt"
 [ -f "$ROOT/third_party/libsndfile/COPYING" ] && cp "$ROOT/third_party/libsndfile/COPYING" "$LIC_DIR/libsndfile - COPYING.txt"
-[ -f "$ROOT/third_party/mame-libretro/COPYING" ] && cp "$ROOT/third_party/mame-libretro/COPYING" "$LIC_DIR/MAME (libretro) - COPYING.txt"
+[ -f "$MAME_SRC_DIR/COPYING" ] && cp "$MAME_SRC_DIR/COPYING" "$LIC_DIR/MAME (libretro) - COPYING.txt"
 for p in "$ROOT/third_party/patches/mame-libretro"/*.patch; do
   [ -f "$p" ] && cp "$p" "$LIC_DIR/patches/mame-libretro/"
 done
@@ -350,9 +436,9 @@ Controls:
   F11 or Cmd+Ctrl+F toggles fullscreen.
 EOF
 
-# 6. Unconditional release safety check: refuse to ship any copyrighted game files, firmware, or user saves.
+# 7. Unconditional release safety check: refuse to ship any copyrighted game files, firmware, or user saves.
 echo "== Running release safety audit"
-python3 - "$APP_OUT" <<'PY'
+python3 - "$STAGE_APP" <<'PY'
 import os, sys
 
 app_root = os.path.abspath(sys.argv[1])
@@ -385,37 +471,125 @@ if violations:
 print("OK: safety audit passed (0 forbidden game/firmware/save files)")
 PY
 
-# 7. Ad-hoc sign nested dylibs, helper executables, and the outer .app bundle.
-echo "== Ad-hoc signing $APP_OUT"
+# 8. Ad-hoc sign nested dylibs, helper executables, and the staged .app bundle.
+echo "== Ad-hoc signing $STAGE_APP"
 for dylib in "$FW_DIR"/*.dylib; do
   [ -f "$dylib" ] && codesign --force --sign - "$dylib"
 done
 for helper in "$MACOS_DIR/t2k" "$MACOS_DIR/t3k" "$MACOS_DIR/t81"; do
   codesign --force --sign - "$helper"
 done
-codesign --deep --force --sign - "$APP_OUT"
+codesign --deep --force --sign - "$STAGE_APP"
 
-# 8. Post-assembly verification: codesign, arm64 arch, and zero Homebrew/local linkage.
+# 9. Post-assembly verification: codesign, arm64 slices, and resolved in-bundle linkage (including @rpath / LC_RPATH).
 echo "== Verifying bundle signature and linkage"
+codesign --verify --deep --strict "$STAGE_APP"
+
+python3 - "$STAGE_APP" <<'PY'
+import glob, os, re, subprocess, sys
+
+app_root = os.path.realpath(sys.argv[1])
+macos_dir = os.path.join(app_root, "Contents", "MacOS")
+fw_dir = os.path.join(app_root, "Contents", "Frameworks")
+machos = [p for p in sorted(glob.glob(os.path.join(macos_dir, "*")) + glob.glob(os.path.join(fw_dir, "*.dylib"))) if os.path.isfile(p)]
+
+def is_inside_app(p: str) -> bool:
+    rp = os.path.realpath(p)
+    return rp == app_root or rp.startswith(app_root + os.sep)
+
+def parse_rpaths(path: str):
+    out = subprocess.check_output(["otool", "-l", path], text=True)
+    rpaths = []
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if "cmd LC_RPATH" in line:
+            for j in range(i + 1, min(i + 6, len(lines))):
+                m = re.search(r"path\s+(.+?)\s+\(offset", lines[j])
+                if m:
+                    rpaths.append(m.group(1))
+                    break
+    return rpaths
+
+def get_install_id(path: str):
+    out = subprocess.check_output(["otool", "-D", path], text=True).splitlines()
+    return out[1].strip() if len(out) >= 2 else ""
+
+def expand_token(p: str, loader_dir: str) -> str:
+    if p.startswith("@loader_path/"):
+        return os.path.normpath(os.path.join(loader_dir, p[len("@loader_path/"):]))
+    if p.startswith("@executable_path/"):
+        return os.path.normpath(os.path.join(macos_dir, p[len("@executable_path/"):]))
+    return p
+
+errors = []
+for bin_path in machos:
+    file_out = subprocess.check_output(["file", bin_path], text=True)
+    if "arm64" not in file_out:
+        errors.append(f"{bin_path}: missing arm64 slice ({file_out.strip()})")
+
+    loader_dir = os.path.dirname(bin_path)
+    install_id = get_install_id(bin_path) if bin_path.endswith(".dylib") else ""
+
+    # Audit LC_RPATH entries: reject any rpath resolving outside the bundle.
+    rpaths = parse_rpaths(bin_path)
+    resolved_rpaths = []
+    for rp in rpaths:
+        exp = expand_token(rp, loader_dir)
+        if not exp.startswith("/") or not is_inside_app(exp):
+            errors.append(f"{bin_path}: LC_RPATH '{rp}' resolves outside bundle ({exp})")
+        else:
+            resolved_rpaths.append(exp)
+
+    # Audit every LC_LOAD_DYLIB entry.
+    deps_out = subprocess.check_output(["otool", "-L", bin_path], text=True).splitlines()[1:]
+    for line in deps_out:
+        dep = line.strip().split(" ", 1)[0]
+        if not dep or dep == install_id:
+            continue
+        if dep.startswith("/usr/lib/") or dep.startswith("/System/Library/"):
+            continue
+        if dep.startswith("@loader_path/") or dep.startswith("@executable_path/"):
+            target = expand_token(dep, loader_dir)
+            if not os.path.isfile(target) or not is_inside_app(target):
+                errors.append(f"{bin_path}: dependency '{dep}' does not resolve inside bundle ({target})")
+        elif dep.startswith("@rpath/"):
+            rel = dep[len("@rpath/"):]
+            found = None
+            for rp in resolved_rpaths:
+                cand = os.path.normpath(os.path.join(rp, rel))
+                if os.path.isfile(cand) and is_inside_app(cand):
+                    found = cand
+                    break
+            if not found:
+                errors.append(f"{bin_path}: @rpath dependency '{dep}' not found inside bundle (rpaths={resolved_rpaths})")
+        else:
+            errors.append(f"{bin_path}: external non-system dependency '{dep}'")
+
+if errors:
+    print("error: bundle linkage audit failed:", file=sys.stderr)
+    for e in errors:
+        print(f"  {e}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"OK: verified arm64 slices and self-contained resolved linkage across {len(machos)} Mach-O files")
+PY
+
+# 10. Atomically swap verified staging bundle into final --out destination.
+if [ -d "$APP_OUT" ]; then
+  BACKUP_APP="$STAGE_TMP/prev_backup.app"
+  mv "$APP_OUT" "$BACKUP_APP"
+  if ! mv "$STAGE_APP" "$APP_OUT"; then
+    mv "$BACKUP_APP" "$APP_OUT"
+    exit 1
+  fi
+  rm -rf "$BACKUP_APP"
+else
+  mv "$STAGE_APP" "$APP_OUT"
+fi
+
 codesign --verify --deep --strict "$APP_OUT"
-
-for bin in "$MACOS_DIR"/* "$FW_DIR"/*.dylib; do
-  [ -f "$bin" ] || continue
-  if ! file "$bin" | grep -q "arm64"; then
-    echo "error: $bin is missing arm64 slice: $(file "$bin")" >&2
-    exit 1
-  fi
-  BAD_DEPS="$(otool -L "$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/|@rpath/|@loader_path/|@executable_path/)' || true)"
-  if [ -n "$BAD_DEPS" ]; then
-    echo "error: $bin links non-relocated external libraries:" >&2
-    printf '%s\n' "$BAD_DEPS" >&2
-    exit 1
-  fi
-done
-echo "OK: verified codesign (--deep --strict), arm64 slices, and self-contained linkage"
-
 BUNDLE_SIZE="$(du -sh "$APP_OUT" | awk '{print $1}')"
-echo "OK: assembled $APP_OUT ($BUNDLE_SIZE)"
+echo "OK: assembled $APP_OUT ($BUNDLE_SIZE, version $APP_VERSION, LSMinimumSystemVersion $EFFECTIVE_MINOS)"
 
 if [ "$MAKE_ZIP" = "1" ]; then
   ZIP_PATH="$(dirname "$APP_OUT")/TempestCollection-macos-arm64-$(date +%Y-%m-%d).zip"

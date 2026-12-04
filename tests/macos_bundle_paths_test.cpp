@@ -119,6 +119,26 @@ void TestPortableBuildPaths() {
     CHECK(dev.game_dirs[2] == repo);
     CHECK(dev.game_dirs[3] == repo / "game");
   }
+
+  // Non-bundled BuildGameSearchDirs preserves legacy cwd priority before parent (t2k / t3k CLI launches).
+  const fs::path separate_cwd = "/tmp/my_games";
+  const auto t2k_dirs = path_util::BuildGameSearchDirs(dev, separate_cwd);
+  CHECK(t2k_dirs.size() == 5);
+  if (t2k_dirs.size() == 5) {
+    CHECK(t2k_dirs[0] == build);
+    CHECK(t2k_dirs[1] == build / "game");
+    CHECK(t2k_dirs[2] == separate_cwd);
+    CHECK(t2k_dirs[3] == repo);
+    CHECK(t2k_dirs[4] == repo / "game");
+  }
+  const auto t3k_dirs = path_util::BuildGameSearchDirs(dev, separate_cwd, {"Nuance_067"}, {"Nuance_067"});
+  CHECK(t3k_dirs.size() == 7);
+  if (t3k_dirs.size() == 7) {
+    CHECK(t3k_dirs[2] == separate_cwd);
+    CHECK(t3k_dirs[3] == separate_cwd / "Nuance_067");
+    CHECK(t3k_dirs[4] == repo);
+    CHECK(t3k_dirs[6] == repo / "Nuance_067");
+  }
 }
 
 void TestResolveSystemDirNeverMutatesBundle() {
