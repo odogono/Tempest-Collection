@@ -644,7 +644,10 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
       ty += hu * 11.f;
     }
   }
-  if (!message.empty()) Text(message, w / 2, ty + u * 2, u * 0.8f, {1, 1, 0.3f}, 1);
+  if (!message.empty()) {
+    const float mu = std::min(u * 0.8f, w * 0.94f / std::max(1.f, float(message.size()) * 6.f));
+    Text(message, w / 2, ty + u * 2, mu, {1, 1, 0.3f}, 1);
+  }
 
   // header, position dots, hints
   // the header, with the owner's jokes over the two games that aren't called Tempest (crossfading as the scroll
@@ -789,7 +792,7 @@ void DrawMore(SDL_Renderer* ren, int sel, double dt_in, const std::string& messa
     if (on) Text("A  " + m.open, tx, ty, fit("A  " + m.open, u * 0.85f, tw), {120 / 255.f, 200 / 255.f, 1}, 1, -1, 0.5f);
   }
   SDL_SetRenderClipRect(ren, nullptr);
-  if (!message.empty()) Text(message, w / 2, h - h * 0.075f, u * 0.8f, {1, 1, 0.3f}, 1);
+  if (!message.empty()) Text(message, w / 2, h - h * 0.075f, fit(message, u * 0.8f, w * 0.94f), {1, 1, 0.3f}, 1);
   Text("^ v  CHOOSE     A  OPEN THE PAGE     B  BACK", w / 2, h - h * 0.04f, u * 0.8f, {120 / 255.f, 200 / 255.f, 1}, 0.8f);
 }
 
