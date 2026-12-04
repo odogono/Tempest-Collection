@@ -18,7 +18,8 @@
 #   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: $ROOT/build_libsndfile/libsndfile.1.dylib, else Homebrew)
 #   CODESIGN_IDENTITY         codesign signing identity (default: "-" for ad-hoc signing)
 #   MACOSX_DEPLOYMENT_TARGET  Target minimum macOS version for built binaries (default: 13.3)
-#   APP_VERSION               CFBundleShortVersionString / CFBundleVersion (default: latest v* git tag or 1.4.0)
+#   APP_VERSION               CFBundleShortVersionString / CFBundleVersion (default: root VERSION file, else latest v* git tag)
+#   APP_BUNDLE_ID             CFBundleIdentifier (default: io.github.odogono.TempestCollection)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,8 +29,29 @@ VITA3K_SRC_DIR="${VITA3K_SRC_DIR:-$ROOT/third_party/vita3k-libretro}"
 VITA3K_BUILD_DIR="${VITA3K_BUILD_DIR:-$ROOT/build_vita3k}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.3}"
-DEFAULT_VER="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v*' 2>/dev/null | sed 's/^v//' || true)"
-APP_VERSION="${APP_VERSION:-${DEFAULT_VER:-1.4.0}}"
+APP_BUNDLE_ID="${APP_BUNDLE_ID:-io.github.odogono.TempestCollection}"
+if [ -z "${APP_VERSION:-}" ]; then
+  if [ -f "$ROOT/VERSION" ]; then
+    APP_VERSION="$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip())' "$ROOT/VERSION")"
+  else
+    APP_VERSION="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v*' 2>/dev/null | sed 's/^v//' || true)"
+  fi
+fi
+if [ -z "${APP_VERSION:-}" ]; then
+  echo "error: unable to determine APP_VERSION (set APP_VERSION, commit a root VERSION file, or tag a v* release)" >&2
+  exit 1
+fi
+if ! [[ "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+  echo "error: invalid APP_VERSION '$APP_VERSION' (expected numeric X.Y or X.Y.Z)" >&2
+  exit 1
+fi
+if [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+  APP_VERSION="${APP_VERSION}.0"
+fi
+if ! [[ "$APP_BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+  echo "error: invalid APP_BUNDLE_ID '$APP_BUNDLE_ID' (expected reverse-DNS identifier, e.g. io.github.odogono.TempestCollection)" >&2
+  exit 1
+fi
 APP_OUT="$ROOT/dist/TempestCollection.app"
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -411,39 +433,36 @@ print(max_str)
 PY
 )"
 
-# 5. Write and lint Info.plist with truthful LSMinimumSystemVersion.
-cat > "$CONTENTS/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleDisplayName</key>
-  <string>Tempest Collection</string>
-  <key>CFBundleExecutable</key>
-  <string>TempestCollection</string>
-  <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
-  <key>CFBundleIdentifier</key>
-  <string>io.github.odogono.TempestCollection</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>Tempest Collection</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>${APP_VERSION}</string>
-  <key>CFBundleVersion</key>
-  <string>${APP_VERSION}</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>${EFFECTIVE_MINOS}</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-</dict>
-</plist>
-EOF
+# 5. Write and lint Info.plist with truthful LSMinimumSystemVersion and Game Mode metadata.
+python3 - "$CONTENTS/Info.plist" "$APP_BUNDLE_ID" "$APP_VERSION" "$EFFECTIVE_MINOS" <<'PY'
+import plistlib, sys
+
+out_path, bundle_id, app_version, effective_minos = sys.argv[1:5]
+info = {
+    "CFBundleDevelopmentRegion": "en",
+    "CFBundleDisplayName": "Tempest Collection",
+    "CFBundleExecutable": "TempestCollection",
+    "CFBundleIconFile": "AppIcon",
+    "CFBundleIdentifier": bundle_id,
+    "CFBundleInfoDictionaryVersion": "6.0",
+    "CFBundleName": "Tempest Collection",
+    "CFBundlePackageType": "APPL",
+    "CFBundleShortVersionString": app_version,
+    "CFBundleVersion": app_version,
+    "GCSupportsGameMode": True,
+    "LSApplicationCategoryType": "public.app-category.arcade-games",
+    "LSMinimumSystemVersion": effective_minos,
+    "LSSupportsGameMode": True,
+    "NSHighResolutionCapable": True,
+    "NSHumanReadableCopyright": (
+        "Includes GPL-licensed components; see Contents/Resources/licences/ "
+        "for component licences and attribution. "
+        "Original games © Atari / Llamasoft — not included."
+    ),
+}
+with open(out_path, "wb") as f:
+    plistlib.dump(info, f, fmt=plistlib.FMT_XML, sort_keys=True)
+PY
 plutil -lint "$CONTENTS/Info.plist" >/dev/null
 
 # 6. Art, sound stings, Steam art, licences, and macOS README in Contents/Resources/.
