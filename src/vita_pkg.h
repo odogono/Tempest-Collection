@@ -35,6 +35,12 @@ inline std::string LowerExt(const fs::path& p) {
   return e;
 }
 
+inline bool IsAppleDouble(const fs::path& p) {
+  const auto name = p.filename().native();
+  return name.size() >= 2 && name[0] == fs::path::value_type('.') &&
+         name[1] == fs::path::value_type('_');   // macOS metadata (AppleDouble) beside a copied file
+}
+
 // A PS Vita package (magic 7F 'PKG', type 2) and its content ID (header +0x30).
 inline bool ReadInfo(const fs::path& pkg, Info* out) {
   const std::string h = ReadBytes(pkg, 0x60);
@@ -55,7 +61,8 @@ inline fs::path FindTxK(const std::vector<fs::path>& dirs, Info* info = nullptr)
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(d, ec)) {
       Info i;
-      if (e.is_regular_file(ec) && LowerExt(e.path()) == ".pkg" && ReadInfo(e.path(), &i) && IsTxK(i)) {
+      if (e.is_regular_file(ec) && !IsAppleDouble(e.path()) && LowerExt(e.path()) == ".pkg" &&
+          ReadInfo(e.path(), &i) && IsTxK(i)) {
         if (info) *info = i;
         return e.path();
       }
@@ -86,8 +93,8 @@ inline fs::path FindLicence(const fs::path& pkg, const Info& info, const fs::pat
   {   // ours: a lone .zrif under another name, kept in step with <package name>.zrif (a corrected key replaces ours)
     std::vector<fs::path> others;
     for (const auto& e : fs::directory_iterator(dir, ec))
-      if (e.is_regular_file(ec) && LowerExt(e.path()) == ".zrif" && e.path().filename() != fs::path(stem + ".zrif") &&
-          NonEmptyText(e.path()))
+      if (e.is_regular_file(ec) && !IsAppleDouble(e.path()) && LowerExt(e.path()) == ".zrif" &&
+          e.path().filename() != fs::path(stem + ".zrif") && NonEmptyText(e.path()))
         others.push_back(e.path());
     if (others.size() == 1) {
       if (!prepare) return others.front();
@@ -103,7 +110,7 @@ inline fs::path FindLicence(const fs::path& pkg, const Info& info, const fs::pat
   std::vector<fs::path> bins;
   for (const fs::path& folder : {dir, dir.parent_path()})
     for (const auto& e : fs::directory_iterator(folder, ec)) {
-      if (!e.is_regular_file(ec)) continue;
+      if (!e.is_regular_file(ec) || IsAppleDouble(e.path())) continue;
       if (LowerExt(e.path()) == ".bin" && e.file_size(ec) == 512) {
         if (LicenceFor(e.path(), info.content_id)) return e.path();
         bins.push_back(e.path());
