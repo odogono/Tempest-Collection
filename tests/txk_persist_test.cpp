@@ -170,6 +170,66 @@ void TestVitaPkgAndLicence() {
   const fs::path nolic_pkg = nolic_dir / "txk.pkg";
   WriteFakePkg(nolic_pkg, usa_cid);
   CHECK(vitapkg::FindLicence(nolic_pkg, info, tmp.path / "empty_vita", false).empty());
+
+  // AppleDouble (._*) files beside a No-Intro .pkg + other-named .zrif must not break lone-.zrif discovery.
+  const std::string appledouble_hdr("\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ", 24);
+  {
+    const fs::path ad_dir = tmp.path / "appledouble_zrif";
+    const fs::path ad_pkg = ad_dir / "FEDCBA654321.pkg";
+    const std::string real_key = "KO5ifR1dQ+REAL_ZRIF_KEY\n";
+    WriteFakePkg(ad_pkg, usa_cid);
+    WriteBytes(ad_dir / "txk_usa_key.zrif", real_key);
+    WriteBytes(ad_dir / "._txk_usa_key.zrif", appledouble_hdr);
+
+    vitapkg::Info ad_info;
+    CHECK(vitapkg::ReadInfo(ad_pkg, &ad_info));
+    CHECK(vitapkg::FindLicence(ad_pkg, ad_info, tmp.path / "empty_vita", false) == ad_dir / "txk_usa_key.zrif");
+    CHECK(vitapkg::FindLicence(ad_pkg, ad_info, tmp.path / "empty_vita", true) == ad_dir / "FEDCBA654321.zrif");
+    CHECK(vitapkg::ReadBytes(ad_dir / "FEDCBA654321.zrif") == real_key);
+  }
+
+  // AppleDouble ._<stem>.zrif beside an already-named <stem>.zrif must not overwrite <stem>.zrif when prepare=true.
+  {
+    const fs::path ad_dir = tmp.path / "appledouble_stem_zrif";
+    const fs::path ad_pkg = ad_dir / "txk.pkg";
+    const std::string real_key = "KO5ifR1dQ+EXACT_STEM_KEY\n";
+    WriteFakePkg(ad_pkg, usa_cid);
+    WriteBytes(ad_dir / "txk.zrif", real_key);
+    WriteBytes(ad_dir / "._txk.zrif", appledouble_hdr);
+
+    vitapkg::Info ad_info;
+    CHECK(vitapkg::ReadInfo(ad_pkg, &ad_info));
+    CHECK(vitapkg::FindLicence(ad_pkg, ad_info, tmp.path / "empty_vita", true) == ad_dir / "txk.zrif");
+    CHECK(vitapkg::ReadBytes(ad_dir / "txk.zrif") == real_key);
+  }
+
+  // 512-byte AppleDouble ._*.bin files must be ignored both alone and beside a real 512-byte .bin licence.
+  {
+    const fs::path ad_dir = tmp.path / "appledouble_bin";
+    const fs::path ad_pkg = ad_dir / "txk.pkg";
+    const std::string ad_bin(512, 'A');
+    const std::string real_bin(512, 'B');
+    WriteFakePkg(ad_pkg, usa_cid);
+    WriteBytes(ad_dir / "._licence.bin", ad_bin);
+
+    vitapkg::Info ad_info;
+    CHECK(vitapkg::ReadInfo(ad_pkg, &ad_info));
+    CHECK(vitapkg::FindLicence(ad_pkg, ad_info, tmp.path / "empty_vita", false).empty());
+
+    WriteBytes(ad_dir / "licence.bin", real_bin);
+    CHECK(vitapkg::FindLicence(ad_pkg, ad_info, tmp.path / "empty_vita", false) == ad_dir / "licence.bin");
+  }
+
+  // FindTxK skips ._*.pkg AppleDouble entries even if they carry valid PKG header bytes.
+  {
+    const fs::path ad_dir = tmp.path / "appledouble_pkg";
+    WriteFakePkg(ad_dir / "._00_shadow.pkg", usa_cid);
+    CHECK(vitapkg::FindTxK({ad_dir}).empty());
+
+    const fs::path real_pkg = ad_dir / "txk_real.pkg";
+    WriteFakePkg(real_pkg, usa_cid);
+    CHECK(vitapkg::FindTxK({ad_dir}) == real_pkg);
+  }
 }
 
 void TestPathResolution() {
