@@ -13,6 +13,8 @@ if(WIN32)
   set_target_properties(t3k PROPERTIES WIN32_EXECUTABLE TRUE)
   target_sources(t3k PRIVATE res/t2k.rc)
   target_link_libraries(t3k PRIVATE winmm)
+elseif(APPLE)
+  target_sources(t3k PRIVATE src/macos_dock_identity.mm)
 endif()
 
 include(CTest)

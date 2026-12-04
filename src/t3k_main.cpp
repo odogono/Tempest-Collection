@@ -21,6 +21,7 @@
 #include "t3k_runtime/native_collection_config.h"
 #include "app_icon.h"
 #include "fullscreen_util.h"
+#include "macos_dock_identity.h"
 #include "path_util.h"
 #include "pixfont.h"
 #include <cstdio>
@@ -134,6 +135,7 @@ int run(const char* image,const std::string& scenario,const path_util::AppPaths&
     if(!renderer)return 1;
     SDL_HideCursor();   // pad / keyboard only (shown again while the window is out of focus)
     if(!check&&settings::Num("fullscreen",1)!=0&&!collection.windowSize)SDL_SetWindowFullscreen(window,true);
+    macos_dock::ScopedChildWindow dockWindow(check?nullptr:window);
     SDL_SetRenderVSync(renderer,collection.logicHz==24&&!check&&!collection.novsync&&settings::Num("vsync",1)!=0?1:0);
     int status=1;
     {
@@ -287,8 +289,11 @@ int run(const char* image,const std::string& scenario,const path_util::AppPaths&
 }
 int main(int argc,char** argv){
     std::setvbuf(stdout,nullptr,_IONBF,0);
+    const bool pre_from_launcher=macos_dock::HasFromLauncherFlag(argc,argv);
     fullscreen_util::ConfigureMacFullscreenHints();
+    macos_dock::ConfigureChildBeforeInit(pre_from_launcher);
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMEPAD)){std::fprintf(stderr,"SDL: %s\n",SDL_GetError());return 1;}
+    macos_dock::ConfigureChildAfterInit(pre_from_launcher);
     const path_util::AppPaths app_paths=path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
     collection.userdata=app_paths.userdata_dir;
     std::string disc,scenario;std::vector<std::pair<std::string,std::string>> overrides;

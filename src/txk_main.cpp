@@ -71,6 +71,7 @@
 #include "app_icon.h"
 #include "controls.h"
 #include "fullscreen_util.h"
+#include "macos_dock_identity.h"
 #include "pads.h"
 #include "menu.h"
 #include "runlog.h"
@@ -564,10 +565,12 @@ int main(int argc, char** argv) {
   if (!winshot_file.empty()) winshot_file = fs::absolute(winshot_file).string();
 
   fullscreen_util::ConfigureMacFullscreenHints();
+  macos_dock::ConfigureChildBeforeInit(from_launcher);
   if (!SDL_Init(SDL_INIT_VIDEO | (headless ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
+  if (!headless) macos_dock::ConfigureChildAfterInit(from_launcher);
   const path_util::AppPaths app = path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
   const fs::path base = app.resources_dir;
   if (check_runtime) {
@@ -831,6 +834,7 @@ int main(int argc, char** argv) {
   lr::SetCpuReadback(!direct);
   std::fprintf(stderr, "present: %s (%s renderer)\n", direct ? "direct" : "copy", SDL_GetRendererName(ren));
   if (settings::Num("fullscreen", 1) != 0 && win_w <= 0) SDL_SetWindowFullscreen(win, true);
+  macos_dock::RegisterChildWindow(win);
   SDL_SetRenderVSync(ren, settings::Num("vsync", 1) != 0 ? 1 : 0);
   SDL_HideCursor();
   SDL_Texture* tex = nullptr;
@@ -864,7 +868,10 @@ int main(int argc, char** argv) {
   while (running) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_EVENT_QUIT) running = false;
+      if (e.type == SDL_EVENT_QUIT) {
+        if (macos_dock::IsChildAccessoryMode()) macos_dock::TerminateParentLauncher();
+        running = false;
+      }
       else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !menu::IsOpen()) menu::Open();
       else if (fullscreen_util::IsFullscreenToggleKey(e))
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -1016,6 +1023,7 @@ int main(int argc, char** argv) {
   if (tex) SDL_DestroyTexture(tex);
   lr::Unload();
   SDL_DestroyRenderer(ren);
+  macos_dock::UnregisterChildWindow();
   SDL_DestroyWindow(win);
   SDL_Quit();
   return 0;
