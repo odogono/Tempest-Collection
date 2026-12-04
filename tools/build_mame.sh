@@ -19,6 +19,10 @@ if [ ! -d "$MAME_DIR" ]; then
   exit 1
 fi
 
+# MAME's Makefile.libretro unconditionally validates ANDROID_NDK_HOME whenever it is non-empty,
+# even on platform=osx and platform=win. Unset stale Android env vars so host builds don't fail.
+unset ANDROID_NDK_HOME ANDROID_NDK_ROOT
+
 OS="$(uname -s)"
 if [ "$OS" = "Darwin" ]; then
   ARCH="${MAME_ARCH:-$(uname -m)}"
