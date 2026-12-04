@@ -154,8 +154,10 @@ shows the exact line to paste when it is missing.
   level-end travel 22, level entry 30, level clear 48, bonus sequence 36, everything else 24.
 - Nuon pad layout: A fires, B fires the Superzapper, RB jumps; buttons are remappable. Stick response curve (default
   2.5) and sensitivity (default 0.9). Nudge assist: a tap of the stick moves exactly one lane, a hold sweeps.
-  Mouse / trackball is another controller choice: left click fires, right click jumps, middle click zaps.
-- Aspect ratio: 4:3 (original), 16:9 or 21:9, with the HUD placed in the corners.
+  Mouse / trackball is another controller choice: left click fires, right click jumps, middle click zaps; the pad's
+  buttons keep working alongside it.
+- Aspect ratio: Auto (the default: fits your screen), 4:3 (original), 16:10, 16:9 or 21:9, with the HUD placed in the
+  corners.
 - High scores, volume, resolution, vector style and the CRT settings; five save-state slots (at every framerate).
 - Remembers the furthest level you have reached between sessions; Game > Start level unlocks a level as its password
   would. Cheats: infinite lives and Invulnerable (the game's own CHUPACABRA cheat).
@@ -167,11 +169,14 @@ shows the exact line to paste when it is missing.
   down in the launcher) picked for you, and a stick deadzone so the menus no longer jump.
 
 **TxK**
-- Vita3K. The game's button prompts are rewritten for an Xbox pad (Cross -> A and so on; Select -> LB), or kept as
-  the original PlayStation ones (Controls > Button prompts).
-- Your player name on the high-score boards (Game > Player name) instead of the game's "last-logged".
+- Vita3K. The game's button prompts name the buttons of your pad, and follow your remapping: Xbox (Cross -> A and
+  so on; Select -> LB, L / R -> LT / RT) or PlayStation (Select -> L1, L / R -> L2 / R2; Controls > Button prompts).
+- Your player name on the high-score boards (Game > Player name) instead of the game's "last-logged"; your earlier
+  scores take a new name with you.
 - The touchscreen (Supertapper) is the mouse / touch screen.
 - Internal resolution option (keep 1x on the Steam Deck); sharp pixel scaling and 16x texture filtering by default.
+- The picture goes to the window on the GPU, and Vita3K's surface sync is off, so the busiest late levels run much
+  lighter (`present = copy` in `userdata\txk_settings.txt` restores the old way).
 
 **Tempest 4000** (Steam)
 - A small helper (a proxy `xinput1_4.dll`) skips the start-up video mode window and starts at your desktop's

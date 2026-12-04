@@ -1,0 +1,142 @@
+From 6096096bd14907f431859fa7e6359fb288ebb5a0 Mon Sep 17 00:00:00 2001
+From: John <326213404+jedeyesniv-art@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 16:59:59 +0000
+Subject: [PATCH] NP score calls fail as "service unavailable" instead of a
+ silent success
+
+There is no score server. The calls that would ask it (rankings, board info,
+game data) or send to it (scores, game data) returned 0 from UNIMPLEMENTED(),
+a success with nothing written: TxK took its uninitialised ranking buffer as
+the player's online rank and put it on its local boards (rows such as
+"10. <name> has no score" or "1. <name> 1006632960"), saved after a Game Over.
+They now return SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE; local
+boards and saving are unaffected.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CHANGELOG.md                             |  1 +
+ vita3k/modules/SceNpScore/SceNpScore.cpp | 40 ++++++++++++++----------
+ 2 files changed, 25 insertions(+), 16 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 02f2a00..d691e48 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come
+ 
+ ## Unreleased
+ 
++- With no score server, the NP score calls that would ask it or send to it (rankings, board info, game data, recording a score or game data) fail with "service unavailable" instead of reporting a success that wrote nothing: TxK took its uninitialised ranking result as the player's online rank and put it on its local boards, as rows with the player's name and a junk score.
+ - Point sprites are drawn at the size the game gives them, scaled with the internal resolution. On OpenGL a size set by the vertex shader was ignored (GL_PROGRAM_POINT_SIZE was never enabled) and the point/line width was applied only when it changed, so every point was one pixel at any resolution (TxK lost most of its particle effects); on Vulkan the shader's size was not scaled with the resolution. The shader cache is rebuilt once (cache version 16).
+ - What the user makes is kept in RetroArch's save directory, which can be synced to cloud storage, in its `vita3k` folder laid out as the Vita's storage, wherever Storage Location puts the rest: the accounts with their saves, trophies and play times (`ux0/user`), the photo album (`ux0/picture`) and the registry (`vd0/registry/system.dreg`). What the core's folder still has there (from earlier builds, or a standalone Vita3K folder copied in) is moved over at the next start or reset, shown as Moving data, merged with what the save directory has: a file it already has stays where it was, with a warning in the log. Remove Content's saves and trophies option and Remove Account delete them there. `ux0/data`, where homebrew and ports keep their game files, stays in the core's folder (sco8487).
+ - The registry works: the core never started it (upstream does so from its GUI), so every sceRegMgr call of a game ran on an empty one, reads finding nothing and writes being dropped. Its template comes with the firmware, and `system.dreg` is made from it when missing (sco8487).
+diff --git a/vita3k/modules/SceNpScore/SceNpScore.cpp b/vita3k/modules/SceNpScore/SceNpScore.cpp
+index 75b7da7..8af3627 100644
+--- a/vita3k/modules/SceNpScore/SceNpScore.cpp
++++ b/vita3k/modules/SceNpScore/SceNpScore.cpp
+@@ -17,6 +17,14 @@
+ 
+ #include <module/module.h>
+ 
++// llamasoft-vita: there is no score server. The calls that would ask it (rankings, board info, game data) or
++// send to it (scores, game data) fail as if it were down, so a game shows its local boards. They returned 0
++// before, a success with nothing written: TxK took its uninitialised ranking buffer as the player's online
++// rank and showed it (and saved it) as a row "10. <name> <score>" with whatever score the memory held.
++enum {
++    SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE = 0x80550809
++};
++
+ EXPORT(int, sceNpScoreAbortRequest) {
+     return UNIMPLEMENTED();
+ }
+@@ -50,51 +58,51 @@ EXPORT(int, sceNpScoreDeleteTitleCtx) {
+ }
+ 
+ EXPORT(int, sceNpScoreGetBoardInfo) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetBoardInfoAsync) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetFriendsRanking) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetFriendsRankingAsync) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetGameData) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetGameDataAsync) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetRankingByNpId) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetRankingByNpIdAsync) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetRankingByNpIdPcId) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetRankingByNpIdPcIdAsync) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetRankingByRange) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreGetRankingByRangeAsync) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreInit) {
+@@ -106,19 +114,19 @@ EXPORT(int, sceNpScorePollAsync) {
+ }
+ 
+ EXPORT(int, sceNpScoreRecordGameData) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreRecordGameDataAsync) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreRecordScore) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreRecordScoreAsync) {
+-    return UNIMPLEMENTED();
++    return RET_ERROR(SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE);
+ }
+ 
+ EXPORT(int, sceNpScoreSanitizeComment) {
+-- 
+2.55.0.windows.5
+

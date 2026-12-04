@@ -81,6 +81,9 @@ std::vector<int16_t> g_audio;
 std::string g_message;
 unsigned g_message_serial = 0;
 uint64_t g_new_frames = 0;   // pictures the core handed over (not dupes)
+Perf g_perf;                 // the last RunFrame's timings (txk --perf)
+bool g_cpu_readback = true;  // GL pictures into g_frame.pixels at once (off: ReadBack / BlitTo)
+bool g_gl_frame = false;     // the last picture is in g_fbo
 unsigned g_rotation = 0;     // SET_ROTATION
 
 // OpenGL 4.4 core profile HW rendering is Windows-only (for Vita3K / txk). macOS caps OpenGL at 4.1 and MAME (t81)
@@ -90,6 +93,7 @@ unsigned g_rotation = 0;     // SET_ROTATION
 SDL_Window* g_glwin = nullptr;
 SDL_GLContext g_gl = nullptr;
 GLuint g_fbo = 0, g_fbtex = 0;
+GLuint g_blit_fbo = 0;   // BlitTo's draw framebuffer (the other context's texture attached)
 int g_fbw = 0, g_fbh = 0;
 
 PFNGLGENFRAMEBUFFERSPROC pglGenFramebuffers;
@@ -105,6 +109,9 @@ void(APIENTRY* pglReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, vo
 void(APIENTRY* pglDeleteTextures)(GLsizei, const GLuint*);
 void(APIENTRY* pglPixelStorei)(GLenum, GLint);
 const GLubyte*(APIENTRY* pglGetString)(GLenum);
+void(APIENTRY* pglFinish)();
+void(APIENTRY* pglFlush)();
+PFNGLBLITFRAMEBUFFERPROC pglBlitFramebuffer;
 
 template <typename T> bool Proc(T& f, const char* name) {
   f = reinterpret_cast<T>(SDL_GL_GetProcAddress(name));
@@ -129,7 +136,8 @@ bool CreateContext(std::string* err) {
             Proc(pglBindTexture, "glBindTexture") && Proc(pglTexImage2D, "glTexImage2D") &&
             Proc(pglTexParameteri, "glTexParameteri") && Proc(pglReadPixels, "glReadPixels") &&
             Proc(pglDeleteTextures, "glDeleteTextures") && Proc(pglPixelStorei, "glPixelStorei") &&
-            Proc(pglGetString, "glGetString");
+            Proc(pglGetString, "glGetString") && Proc(pglFinish, "glFinish") && Proc(pglFlush, "glFlush") &&
+            Proc(pglBlitFramebuffer, "glBlitFramebuffer");
   if (!ok) { *err = "GL: missing entry points"; return false; }
   std::fprintf(stderr, "lr host: GL %s on %s\n", reinterpret_cast<const char*>(pglGetString(GL_VERSION)),
                reinterpret_cast<const char*>(pglGetString(GL_RENDERER)));
@@ -161,7 +169,9 @@ void DestroyContext() {
     SDL_GL_MakeCurrent(g_glwin, g_gl);
     if (g_fbo) pglDeleteFramebuffers(1, &g_fbo);
     if (g_fbtex) pglDeleteTextures(1, &g_fbtex);
-    g_fbo = g_fbtex = 0;
+    if (g_blit_fbo) pglDeleteFramebuffers(1, &g_blit_fbo);
+    g_fbo = g_fbtex = g_blit_fbo = 0;
+    g_gl_frame = false;
     SDL_GL_DestroyContext(g_gl);
     g_gl = nullptr;
   }
@@ -659,7 +669,9 @@ void ReadbackVulkanFrame(unsigned w, unsigned h) {
     std::fprintf(stderr, "lr host: vkQueueSubmit failed (%d)\n", int(submit_res));
     return;
   }
+  const uint64_t t0 = SDL_GetTicksNS();
   const VkResult wait_res = g_vk.WaitForFences(g_vk.device, 1, &g_vk.fence, VK_TRUE, UINT64_MAX);
+  const uint64_t t1 = SDL_GetTicksNS();
   g_vk.ResetFences(g_vk.device, 1, &g_vk.fence);
   if (wait_res != VK_SUCCESS) {
     std::fprintf(stderr, "lr host: vkWaitForFences failed (%d)\n", int(wait_res));
@@ -690,6 +702,10 @@ void ReadbackVulkanFrame(unsigned w, unsigned h) {
       }
     }
   }
+  const uint64_t t2 = SDL_GetTicksNS();
+  g_perf.gpu_wait_ns += t1 - t0;
+  g_perf.copy_ns += t2 - t1;
+  g_perf.read_back = true;
   g_vk.sync_index = (g_vk.sync_index + 1) & 1u;
 }
 #endif  // __APPLE__ && LR_HOST_VULKAN
@@ -885,6 +901,31 @@ bool EnvCb(unsigned cmd, void* data) {
   }
 }
 
+#ifdef _WIN32
+// The GL picture in g_fbo (g_frame.width x height) into g_frame.pixels.
+void ReadBackGL() {
+  const unsigned w = g_frame.width, h = g_frame.height;
+  g_frame.pixels.resize(size_t(w) * h);
+  // BGRA bytes = XRGB8888 words; bottom-left origin, so flip the rows.
+  static std::vector<uint32_t> tmp;
+  tmp.resize(size_t(w) * h);
+  const uint64_t t0 = SDL_GetTicksNS();
+  if (g_perf.on) pglFinish();   // (measured apart: the wait for the GPU, then the copy itself)
+  const uint64_t t1 = SDL_GetTicksNS();
+  pglBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+  pglPixelStorei(GL_PACK_ALIGNMENT, 4);
+  pglReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, tmp.data());
+  pglBindFramebuffer(GL_FRAMEBUFFER, 0);
+  const bool flip = g_hw.bottom_left_origin;
+  for (unsigned y = 0; y < h; ++y)
+    std::memcpy(&g_frame.pixels[size_t(y) * w], &tmp[size_t(flip ? h - 1 - y : y) * w], size_t(w) * 4);
+  const uint64_t t2 = SDL_GetTicksNS();
+  g_perf.gpu_wait_ns += t1 - t0;
+  g_perf.copy_ns += t2 - t1;
+  g_perf.read_back = true;
+}
+#endif
+
 void VideoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
   if (!data || !w || !h) return;  // dupe: keep the last picture
   if (data == RETRO_HW_FRAME_BUFFER_VALID) {
@@ -892,23 +933,15 @@ void VideoCb(const void* data, unsigned w, unsigned h, size_t pitch) {
     ++g_new_frames;
     g_frame.width = w;
     g_frame.height = h;
-    g_frame.pixels.resize(size_t(w) * h);
-    // BGRA bytes = XRGB8888 words; bottom-left origin, so flip the rows.
-    static std::vector<uint32_t> tmp;
-    tmp.resize(size_t(w) * h);
-    pglBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-    pglPixelStorei(GL_PACK_ALIGNMENT, 4);
-    pglReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, tmp.data());
-    pglBindFramebuffer(GL_FRAMEBUFFER, 0);
-    const bool flip = g_hw.bottom_left_origin;
-    for (unsigned y = 0; y < h; ++y)
-      std::memcpy(&g_frame.pixels[size_t(y) * w], &tmp[size_t(flip ? h - 1 - y : y) * w], size_t(w) * 4);
+    g_gl_frame = true;
+    if (g_cpu_readback) ReadBackGL();
 #elif defined(__APPLE__) && defined(LR_HOST_VULKAN)
     ReadbackVulkanFrame(w, h);
 #endif
     return;
   }
   ++g_new_frames;
+  g_gl_frame = false;
   g_frame.width = w;
   g_frame.height = h;
   g_frame.pixels.resize(size_t(w) * h);
@@ -1109,8 +1142,51 @@ void RunFrame() {
 #ifdef _WIN32
   if (g_gl) SDL_GL_MakeCurrent(g_glwin, g_gl);
 #endif
+  g_perf.gpu_wait_ns = g_perf.copy_ns = 0;
+  g_perf.read_back = false;
+  const uint64_t t0 = SDL_GetTicksNS();
   g_core.run();
+  g_perf.run_ns = SDL_GetTicksNS() - t0;
 }
+
+Perf& FramePerf() { return g_perf; }
+
+void SetCpuReadback(bool on) { g_cpu_readback = on; }
+
+#ifdef _WIN32
+bool HasGLFrame() { return g_gl && g_gl_frame; }
+
+bool ReadBack() {
+  if (!HasGLFrame()) return !g_frame.pixels.empty();
+  SDL_GL_MakeCurrent(g_glwin, g_gl);
+  ReadBackGL();
+  return true;
+}
+
+bool BlitTo(unsigned gl_texture) {
+  if (!HasGLFrame() || !gl_texture) return false;
+  SDL_GL_MakeCurrent(g_glwin, g_gl);
+  if (!g_blit_fbo) pglGenFramebuffers(1, &g_blit_fbo);
+  const GLint w = GLint(g_frame.width), h = GLint(g_frame.height);
+  pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_blit_fbo);
+  // Attached every time: the other context may have deleted a texture and made a new one under the same name.
+  pglFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gl_texture, 0);
+  pglBindFramebuffer(GL_READ_FRAMEBUFFER, g_fbo);
+  const bool flip = g_hw.bottom_left_origin;   // the texture wants the top row first
+  pglBlitFramebuffer(0, 0, w, h, 0, flip ? h : 0, w, flip ? 0 : h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  pglBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+  pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+  pglFlush();   // before the other context samples the texture
+  return true;
+}
+
+bool MakeContextCurrent() { return g_gl && SDL_GL_MakeCurrent(g_glwin, g_gl); }
+#else
+bool HasGLFrame() { return false; }
+bool ReadBack() { return !g_frame.pixels.empty(); }
+bool BlitTo(unsigned) { return false; }
+bool MakeContextCurrent() { return false; }
+#endif
 
 const Frame& LastFrame() { return g_frame; }
 uint64_t NewFrames() { return g_new_frames; }

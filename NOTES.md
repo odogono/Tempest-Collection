@@ -277,6 +277,18 @@ Runs ~4-5x real time headless. Core says 60.054 fps, 48044 Hz; picture 326x240.
   frames = 1.875 lanes exactly, both ways; a fast flick (30 x 8) = 3.75 lanes, axis held at 90 for ~12 frames.
   Mouse mode needs --check-mouse (--check forces controller=auto). Open: mouse mode's own rate is NOT measured - in
   --check-mouse the claw drifts ~0.14 lanes a frame without any script; compare a run with / without the script.
+- 2026-12-03 (owner): in "Mouse / trackball" mode the pad's buttons could be bound in the menu but did nothing (only
+  Back, read by the collection menu). The mouse record now also takes t3k_menu::NuonButtons(the pad's held, as bound)
+  and the pad's d-pad (same bits as pad mode); the claw stays on the mouse, the stick is not used in mouse mode.
+- 2026-12-03 a player: "a noticeable lag in the death or level-end animation, only while a pad button is held".
+  NOT reproduced. Test switch T3K_HOLD_BUTTONS=<hex>[:picture] (check runs; hold from a picture in play - menus
+  wait for every button's release, TempestAnimatedMenu.h:50, so holding from boot stalls the run). --check-combat +
+  TEMPEST_CHECK_PATTERN=1, hold 1 from 3300: identical timeline (each death 350 pictures; only the game-over screen
+  is skipped by the held button, as in the original), same wall time. --live-check (real-time pacing) x 3 each:
+  slow frames (> 12 ms) 0 / 15 / 0 with the button vs 0 / 0 / 0 without = noise. Game code reading buttons in death /
+  level clear (TempestSessionDeath cancelled(), LevelClear marked_input()) only sets flag 2 of 800DC274 (skip when
+  flag 1 is set too). Not tested: a real pad held (controls::Held -> NuonButtons, Hotkeys), the Deck, fire (0x4000)
+  held in a live run. Waiting for: which button, PC or Deck, a video.
 - T2K has a native rotary path (yak.s readrotary / rroco; hidden "Controller Type" option unlocked by Pause on both
   pads on the Options screen, sysflags bit 6; p1 rotary = bit 3) and the Virtual Jaguar core emulates it
   (RETRO_DEVICE_JAG_ROTARY, mouse X); host.cpp sets plain joypad. Untried.
@@ -483,6 +495,10 @@ framing in play on Tempest Tubes.
   view uniform) carry on past the edges, and the game already places particles, dots, streaks there. HUD stays in its
   4:3 spots. 4:3 unchanged (nativecheck play 2.39, boot 1.09). Tests: --nativeaspect=W:H with --nativeshot,
   --winsize=WxH (window, not fullscreen). Shots: logs/t3k/wide/.
+- 2026-12-03 (player request): Aspect ratio choice 16:10 added (menu: 4:3 / 16:10 / 16:9 / 21:9); fills a 1680x1050
+  window edge to edge, HUD in the wide corners (logs/t3k1610/).
+- Same day: Aspect ratio "Auto (fit screen)", the DEFAULT when native_aspect is unset: the output's own shape, clamped
+  to 4:3..21:9. Saved choices stay. Checked 1680x1050 / 1920x1080 / 2520x1080: all filled edge to edge.
 
 ### T3K options (2026-11-17, found, NOT kept - owner: not needed for now)
 - Options word $801133A8: bit $10 = backgrounds on (no visible change in play even via the game's own menu), bit $02 =
@@ -554,6 +570,39 @@ status" (end of the T3K section); per-type details in the PLAN sections above it
 
 ## TxK
 
+### TxK performance: surface sync off, picture on the GPU (2026-12-03; a player: too slow from level 54 "Lucky")
+- Measured with `txk.exe --perf=f.csv` (per frame: retro_run, GPU wait (glFinish), readback copy, upload + present,
+  new picture by hash; process CPU time at the end). Summary: python -I tools/txk_perfsum.py f.csv [...] (per 600 frames).
+- Reaching Lucky: a save copy in logs\ with every level unlocked (gilesdata.bin: 0x3a4 = 100 start scores, 0x534 =
+  100 start-lives words, -1 = locked), then at the level select `--poke=1400:810ECE60:34000000 --press=1450:right:4`
+  (810ECE60 = selected level - 1; the poke alone leaves the name / web stale, the right press refreshes them) and
+  `--press=1650:b` starts it. Holding right does not repeat; taps only count once the tunnel has stopped moving.
+- Findings (RTX 5070 Ti, Lucky, OpenGL): with the GL context the core translates the game's draws on OUR thread
+  inside retro_run (process_batches); Vulkan has its own render thread. 1x: retro_run ~2 ms, fine everywhere, even on
+  2 cores. 4x: retro_run 11.4 ms = ~6.5 ms in the core + 3.5 ms our glReadPixels + flip, then the window uploaded the
+  33 MB again (~3.8 ms): in a window 34-197 of every 600 frames went over 16.7 ms on this PC.
+- The core's 6.5 ms = Surface Sync (copying each frame back to the Vita's memory). The fork keeps it ON by default
+  (vita3k_disable_surface_sync = disabled), standalone Vita3K has it off; TxK does not need it (pictures identical).
+  txk now sets vita3k_disable_surface_sync = enabled (settings file key overrides).
+- present = direct (default; `present = copy` = the old path): the window is an SDL OpenGL renderer whose context
+  shares the core's (SDL_GL_SHARE_WITH_CURRENT_CONTEXT with lr::MakeContextCurrent, double-buffered, ALPHA_SIZE 0 -
+  the game's alpha is mostly 0 and a window framebuffer with alpha showed white in captures). lr::BlitTo blits the
+  core's FBO, flipped, into the SDL texture's GL name on the GPU, glFlush; no readback (lr::SetCpuReadback(false);
+  window --shot calls lr::ReadBack). No added latency. Headless keeps the readback.
+- Result, window, Lucky 4x: retro_run 11-14 ms -> 0.25 ms, frames over budget 34-197 / 600 -> 0, process CPU
+  86 s -> 63 s for the run. Smoke test 10 / 10. Not yet tried: the Deck (Proton's GL; fallback present = copy), a
+  resolution change from the menu in the window (texture is remade on a size change).
+- Vulkan for the core: HELD (2026-12-03). Its gain is the GPU translation on its own render thread, but after the
+  above that costs ~0.25-0.4 ms a frame here (Lucky, 4x); the rest is the guest CPU (JIT threads, same with Vulkan)
+  and GPU fill (resolution). Process ~0.9 core on average; Lucky held 60 on 2 cores. Host work would be large (device
+  via the core's negotiation create_device, one queue shared by the core's render thread and SDL's Vulkan renderer,
+  image sync, a headless readback). Revisit only if a player's report points at it.
+- "N shaders compiled" notice at every boot: OpenGL caches only the translated GLSL (system\vita3k\cache\shaders\
+  PCSB00494\eboot.bin), so the 6 programs compile again each start (~0.2 s; the driver keeps its own binary cache).
+  txk turns the notice off (vita3k_compile_overlay = disabled; the settings key overrides).
+- PLAN idea, only if measurements ever say the GPU translation is it: native TxK renderer on the emulated game (as
+  T2K), Ghidra for the game's object lists.
+
 ### TxK buttons and prompts (2026-11-17)
 - Owner's layout (T4K-like): A Cross, B Circle, X Square, Y Triangle, LB = Select (title options, level-select mode,
   pause quit), LT = L (hold + wiggle the claw), RT = R (jump), RB free, Back = our menu. txk_menu.cpp defaults (no
@@ -575,6 +624,31 @@ status" (end of the T3K section); per-type details in the PLAN sections above it
   writes them back (back to Xbox = rewrite again from the next try). Test switch --setopt=F:button_prompts=... Verified
   headless: 36 of 36 texts put back, rewritten again after switching back; a start in PlayStation mode shows
   "PRESS SELECT FOR OPTIONS". (Mind: a menu item after p.Binds() lands inside its folded "Buttons" section.)
+
+### TxK prompts follow the bindings; junk score rows; renames (2026-12-02; a player's report on v1.4.0)
+- Report (DS4, PlayStation prompts): "Options = X, options on L1, the L / R prompts unclear, L1 / R1 don't work".
+  As designed (Share = our menu, Options = Start, Select on L1, L / R on L2 / R2), but PlayStation mode showed the
+  Vita's SELECT / L / R. Now PatchPrompts names the pad button each Vita button is bound to (txk_menu::PadButtonFor):
+  Xbox A B X Y LB RB LT RT, PlayStation the face symbols + L1 / R1 / L2 / R2 (title font: '&' / words); an unbound
+  Vita button keeps its symbol. PromptKey (mode + bindings) changing puts the originals back and patches at the next
+  frame (g_patch_now). Test switch --setopt=F:bind_<button>=<fn>. Verified: Xbox 32 texts, PlayStation 8 texts
+  ("L2 button, Pure, R2 button", "PRESS L1 FOR OPTIONS"), bind_rb=r -> R1, mid-run switches put back 36 / 11.
+- Report: "a new Classic entry under my name with a ridiculously high score; my Pure score is named 'Player'".
+  1) Online, TxK calls sceNpScoreGetRankingByNpId at boot; the core's UNIMPLEMENTED stub returned 0 without writing
+  the result, and the game copied its uninitialised buffer into the boards (saved after a Game Over): measured from a
+  clean pre-1.4 save, every board got "10. <name> -16770248" (shown "has no score"); the smoke save had "1. Player
+  1006632960" on all three. Core fix (patch 0007): the score server calls (rankings, board info, game data, record)
+  return SCE_NP_COMMUNITY_SERVER_ERROR_SERVICE_UNAVAILABLE -> no rows written; local saving still works (Game Over
+  with 2200 saved as "3. Tester"). 2) The game renames only "last-logged" rows to the PSN name at boot, so v1.4.0's
+  first boot (default "Player") fixed old scores as "Player" for good.
+- Board format (gilesdata.bin, same in guest memory): "TXKDATA\0", then Classic / Pure / Survival at 8 + n * 0x134:
+  "SCOREL0\0", 20-byte PSN ID, 10 rows of 0x1c {s32 score, u32 rank, SceNpOnlineId (16 chars, NUL, 3 spare)}.
+- txk.exe SyncBoards (before the core loads and before every restart): FixBoards drops rows with no name or a score
+  < 0 or >= 100,000,000 (junk: floats / pointers), moves the rest up, renumbers; when player_name differs from
+  high_score_name (missing = "Player", v1.4.0's default) renames those rows; first change backs the save up to
+  userdata\txk_scores_backup\. Default player_name is now empty = not "online" (VITA3K_NP_ONLINE=0): boards say
+  "last-logged" as before v1.4.0; the menu shows "Not set". Verified on a copy of the play-folder save: junk rows gone,
+  Pure "1. Tester 359950 / 2. Tester 23050". Tools: scratchpad rows.py (decode boards from a save or --memdump).
 
 ### TxK player name on the high scores (2026-11-30; a player's report: the board says "last-logged")
 - "last-logged" is TxK's own placeholder (eboot data, beside the default names): the game has no name entry; its only

@@ -204,7 +204,10 @@ struct Spinner {
       d_mouse = int(want);
       mouse_carry = want - d_mouse;
     }
-    return d_stick + d_mouse;
+    // Negated: a positive mouse x turns MAME's Tempest claw clockwise, so pushing right (stick, d-pad, or
+    // mouse/trackpad xrel > 0) moved left along the near rim. Negating both keeps stick and mouse consistent
+    // (right = counterclockwise = rightwards at the bottom of the web, as in T2K).
+    return -(d_stick + d_mouse);
   }
 };
 
