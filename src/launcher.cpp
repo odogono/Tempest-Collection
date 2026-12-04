@@ -53,6 +53,7 @@
 
 #include "fullscreen_util.h"
 #include "launcher_sound.h"
+#include "launcher_util.h"
 #include "launcher_view.h"
 #include "menu.h"
 #include "path_util.h"
@@ -545,27 +546,21 @@ bool IsMacSteamRunning() {
 }
 
 bool QuitMacSteam() {
-  const char* args[] = {"/usr/bin/osascript", "-e", "tell application id \"com.valvesoftware.steam\" to quit", nullptr};
-  if (SDL_Process* p = SDL_CreateProcess(args, false)) {
-    int code = 1;
-    const bool exited = SDL_WaitProcess(p, true, &code);
-    SDL_DestroyProcess(p);
-    if (exited && code == 0) return true;
-  }
-  if (const char* home = std::getenv("HOME"); home && *home) {
-    const fs::path bin = Utf8Path(home) / "Library" / "Application Support" / "Steam" / "Steam.AppBundle" / "Steam" /
-                         "Contents" / "MacOS" / "steam_osx";
-    std::error_code ec;
-    if (fs::exists(bin, ec)) {
-      const std::string bin_s = PathUtf8(bin);
-      const char* sargs[] = {bin_s.c_str(), "-shutdown", nullptr};
-      if (SDL_Process* p = SDL_CreateProcess(sargs, false)) {
-        SDL_DestroyProcess(p);
-        return true;
-      }
-    }
-  }
-  return false;
+  const char* home = std::getenv("HOME");
+  const fs::path home_path = (home && *home) ? Utf8Path(home) : fs::path{};
+  const auto candidates = launcher_util::MacSteamBinaryCandidates(home_path);
+  return launcher_util::QuitMacSteamWith(
+      candidates,
+      [](const fs::path& bin) { return launcher_util::IsExecutableFile(bin); },
+      [](const fs::path& bin) {
+        const std::string bin_s = PathUtf8(bin);
+        const char* sargs[] = {bin_s.c_str(), "-shutdown", nullptr};
+        if (SDL_Process* p = SDL_CreateProcess(sargs, false)) {
+          SDL_DestroyProcess(p);
+          return true;
+        }
+        return false;
+      });
 }
 
 bool LaunchMacSteam() {
@@ -1801,7 +1796,7 @@ int main(int argc, char** argv) {
       else if (live && fullscreen_util::IsFullscreenToggleKey(e)) toggle_fullscreen();
       else if (menu::IsOpen()) {   // the menu reads the held state itself (below)
       } else if (more_open) {   // the MORE LLAMASOFT list: up / down, A opens the page, B / Back / Esc closes
-        if (e.type == SDL_EVENT_KEY_DOWN && live) {
+        if (live && launcher_util::IsPlainKeyDown(e)) {
           switch (e.key.scancode) {
             case SDL_SCANCODE_UP: more_move(-1); break;
             case SDL_SCANCODE_DOWN: more_move(1); break;
@@ -1823,21 +1818,21 @@ int main(int argc, char** argv) {
           stick_y = v;
         }
       } else if (ask != Ask::None) {   // a question: A / Enter yes, B / Esc no
-        const bool key = e.type == SDL_EVENT_KEY_DOWN && live, btn = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && live;
+        const bool key = live && launcher_util::IsPlainKeyDown(e), btn = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && live;
         if ((key && (e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER)) ||
             (btn && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH))
           answer(true);
         else if ((key && (e.key.scancode == SDL_SCANCODE_ESCAPE || e.key.scancode == SDL_SCANCODE_BACKSPACE)) ||
                  (btn && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST))
           answer(false);
-      } else if (e.type == SDL_EVENT_KEY_DOWN && live) {
+      } else if (live && launcher_util::IsPlainKeyDown(e)) {
         switch (e.key.scancode) {
           case SDL_SCANCODE_LEFT: move(-1); break;
           case SDL_SCANCODE_RIGHT: move(1); break;
           case SDL_SCANCODE_UP: variant(-1); break;
           case SDL_SCANCODE_DOWN: variant(1); break;
           case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: request_start(sel); break;
-          case SDL_SCANCODE_S: steam_button(); break;
+          case SDL_SCANCODE_S: if (launcher_util::IsSteamShortcutKey(e)) steam_button(); break;
           case SDL_SCANCODE_ESCAPE: if (!e.key.repeat && pending < 0) open_menu(); break;
           default: break;
         }
