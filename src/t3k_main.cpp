@@ -19,6 +19,7 @@
 #include "t3k_runtime/game/TempestControllerCalibration.h"
 #include "t3k_runtime/game/TempestRotaryCalibration.h"
 #include "t3k_runtime/native_collection_config.h"
+#include "app_icon.h"
 #include "fullscreen_util.h"
 #include "path_util.h"
 #include "pixfont.h"
@@ -99,7 +100,7 @@ struct RuntimeCalls:BootMenuEntryServices,MainDispatchServices,GameSetupEntrySer
     }
 };
 #include "t3k_runtime/native_continuation.h"
-int run(const char* image,const std::string& scenario){bool check=!scenario.empty();
+int run(const char* image,const std::string& scenario,const path_util::AppPaths& app_paths){bool check=!scenario.empty();
     activeTiming=NativeTimingProfile::read();
     NativeDiscImage disc(image);std::vector<uint8_t> program;NativeBootImage boot;std::string error;
     if(!disc.read_file("NUON.RUN",program)||!load_native_boot_image(program,boot,error)){std::fprintf(stderr,"Disc load failed: %s\n",error.c_str());return 1;}
@@ -126,6 +127,7 @@ int run(const char* image,const std::string& scenario){bool check=!scenario.empt
     auto reads=stream.take_reads();if(!memory.begin()||!stream.begin_frame()||!media.begin_frame())return 1;for(auto& read:reads)if(!media.accept(read))return 1;unsigned completed;
     if(!media.deliver(memory,stream,4096,completed))return 1;memory.commit();stream.commit_frame();media.commit_frame();
     SDL_Window* window=SDL_CreateWindow("Tempest 3000",collection.width,collection.height,(check?SDL_WINDOW_HIDDEN:0)|SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)> windowOwner(window,SDL_DestroyWindow);
+    app_icon::SetAppWindowIcon(window,app_paths);
     SDL_Renderer* renderer=window?t3knative::CreateRenderer(window):nullptr;
     auto destroyRenderer=[](SDL_Renderer* value){pixfont::Shutdown();t3knative::ShutdownPipeline();SDL_DestroyRenderer(value);};
     std::unique_ptr<SDL_Renderer,decltype(destroyRenderer)> rendererOwner(renderer,destroyRenderer);
@@ -325,6 +327,6 @@ int main(int argc,char** argv){
         else std::fprintf(stderr,collection.logicHz==120?"Native timing research: interpolation disabled; gameplay-only 120 Hz diagnostic\n":"Native timing research: interpolation disabled; original gameplay cadence retained\n");
     }
     int result=1;bool restart;
-    do{restart=false;try{result=run(disc.c_str(),scenario);}catch(const NativeRestart&){t3kscores::Restart();restart=true;}catch(const std::exception& e){std::fprintf(stderr,"Native runtime: %s\n",e.what());result=1;}}while(restart);
+    do{restart=false;try{result=run(disc.c_str(),scenario,app_paths);}catch(const NativeRestart&){t3kscores::Restart();restart=true;}catch(const std::exception& e){std::fprintf(stderr,"Native runtime: %s\n",e.what());result=1;}}while(restart);
     SDL_Quit();return result;
 }

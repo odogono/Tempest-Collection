@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "app_icon.h"
 #include "controls.h"
 #include "fullscreen_util.h"
 #include "pads.h"
@@ -40,9 +41,6 @@
 #include "xbr.h"
 #include "crt.h"
 
-namespace {
-#include "../res/icon_rgba.h"
-}
 extern "C" unsigned int M68KHostGetReg(int n);   // 0-7 d0-d7, 8-15 a0-a7 (--ramhash: the live stack pointer)
 extern "C" uint8_t jagMemSpace[];
 extern "C" uint32_t vjOPSkipLo, vjOPSkipHi, vjOPSkip2Lo, vjOPSkip2Hi;   // core hook: an OP overlay range not drawn
@@ -519,12 +517,7 @@ int main(int argc, char** argv) {
   }
 
   SDL_Window* win = SDL_CreateWindow("Tempest 2000", win_w, win_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-  if (win) {   // the claw-ship icon (the exe carries it too: res/t2k.rc)
-    if (SDL_Surface* icon = SDL_CreateSurfaceFrom(64, 64, SDL_PIXELFORMAT_ABGR8888, (void*)k_icon_rgba, 64 * 4)) {
-      SDL_SetWindowIcon(win, icon);
-      SDL_DestroySurface(icon);
-    }
-  }
+  app_icon::SetAppWindowIcon(win, app_paths);
   if (settings::Num("fullscreen", 1) != 0 && !winsize_given) SDL_SetWindowFullscreen(win, true);
   // SDL's GPU renderer (D3D12) for the CRT shaders; the default renderer if it isn't available (no CRT then).
   SDL_Renderer* ren = crt::CreateRenderer(win);

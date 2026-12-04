@@ -68,6 +68,7 @@
 #include <string>
 #include <vector>
 
+#include "app_icon.h"
 #include "controls.h"
 #include "fullscreen_util.h"
 #include "pads.h"
@@ -812,6 +813,7 @@ int main(int argc, char** argv) {
   SDL_Window* win = SDL_CreateWindow("TxK", win_w > 0 ? win_w : 1440, win_h > 0 ? win_h : 816,
                                      SDL_WINDOW_RESIZABLE | (win_w > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) |
                                          (direct ? SDL_WINDOW_OPENGL : 0));
+  app_icon::SetAppWindowIcon(win, app);
   SDL_Renderer* ren = nullptr;
   if (win && direct) {
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);   // (the emulator's hidden context is single-buffered)
