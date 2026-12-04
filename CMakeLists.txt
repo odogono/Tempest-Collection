@@ -160,7 +160,7 @@ if(BUILD_TESTING)
   add_executable(tempest_launcher_smoke_test tests/tempest_launcher_smoke_test.cpp)
   target_link_libraries(tempest_launcher_smoke_test PRIVATE SDL3::SDL3-static)
   add_test(NAME tempest_launcher_smoke COMMAND tempest_launcher_smoke_test $<TARGET_FILE:tempest> "${CMAKE_SOURCE_DIR}")
-  set_tests_properties(tempest_launcher_smoke PROPERTIES SKIP_RETURN_CODE 77)
+  set_tests_properties(tempest_launcher_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
   add_executable(macos_bundle_paths_test tests/macos_bundle_paths_test.cpp)
   target_include_directories(macos_bundle_paths_test PRIVATE src)

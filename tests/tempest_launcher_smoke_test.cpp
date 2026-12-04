@@ -3,8 +3,11 @@
 //   2. Windows-only title (Space Giraffe) refuses launch cleanly without steam:// or .exe lookups
 //   3. Real child process spawn (--autostart=0) forwarding --from-launcher and --userdata=, waiting, and returning
 //   4. --steam-button against an isolated LAUNCHER_STEAM_ROOT writing shortcuts.vdf + grid art
+//   5. Non-zero and signal child exits report accurate status + fresh run log pointers (and ignore stale logs)
+//   6. SIGTERM to the launcher while a child game is running terminates the child cleanly without leaving an orphan
 #include <SDL3/SDL.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -16,6 +19,7 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <signal.h>
 #include <sys/stat.h>
 #endif
 
@@ -45,10 +49,22 @@ std::string ReadText(const fs::path& p) {
 
 struct RunResult {
   int exit_code = -1;
+  bool timed_out = false;
   std::string stderr_text;
 };
 
-RunResult RunProcess(const std::vector<std::string>& argv, const std::vector<std::pair<std::string, std::string>>& env) {
+SDL_Environment* CreateCleanChildEnv(const std::vector<std::pair<std::string, std::string>>& env) {
+  SDL_Environment* child_env = SDL_CreateEnvironment(true);
+  // Clear launcher test vars so outer environment cannot leak in.
+  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_DRY_URL");
+  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_ROOT");
+  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_NOT_RUNNING");
+  for (const auto& [k, v] : env) SDL_SetEnvironmentVariable(child_env, k.c_str(), v.c_str(), true);
+  return child_env;
+}
+
+RunResult RunProcess(const std::vector<std::string>& argv, const std::vector<std::pair<std::string, std::string>>& env,
+                     int timeout_sec = 15) {
   RunResult res;
   SDL_PropertiesID props = SDL_CreateProperties();
   std::vector<const char*> cargs;
@@ -59,12 +75,7 @@ RunResult RunProcess(const std::vector<std::string>& argv, const std::vector<std
   SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
   SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
 
-  SDL_Environment* child_env = SDL_CreateEnvironment(true);
-  // Clear launcher test vars so outer environment cannot leak in.
-  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_DRY_URL");
-  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_ROOT");
-  SDL_UnsetEnvironmentVariable(child_env, "LAUNCHER_STEAM_NOT_RUNNING");
-  for (const auto& [k, v] : env) SDL_SetEnvironmentVariable(child_env, k.c_str(), v.c_str(), true);
+  SDL_Environment* child_env = CreateCleanChildEnv(env);
   SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, child_env);
 
   SDL_Process* proc = SDL_CreateProcessWithProperties(props);
@@ -72,14 +83,51 @@ RunResult RunProcess(const std::vector<std::string>& argv, const std::vector<std
   SDL_DestroyEnvironment(child_env);
   if (!proc) return res;
 
-  size_t sz = 0;
+  SDL_IOStream* out = SDL_GetProcessOutput(proc);
+  auto drain = [&] {
+    if (!out) return;
+    char buf[1024];
+    for (;;) {
+      const size_t n = SDL_ReadIO(out, buf, sizeof buf);
+      if (n > 0) {
+        res.stderr_text.append(buf, n);
+        continue;
+      }
+      break;
+    }
+  };
+
   int code = -1;
-  if (void* out = SDL_ReadProcess(proc, &sz, &code)) {
-    res.stderr_text.assign(static_cast<const char*>(out), sz);
-    SDL_free(out);
+  bool exited = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
+  while (std::chrono::steady_clock::now() < deadline) {
+    drain();
+    if (SDL_WaitProcess(proc, false, &code)) {
+      exited = true;
+      break;
+    }
+    SDL_Delay(20);
   }
+  if (!exited) {
+    res.timed_out = true;
+    SDL_KillProcess(proc, false);
+    const auto grace = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < grace) {
+      drain();
+      if (SDL_WaitProcess(proc, false, &code)) {
+        exited = true;
+        break;
+      }
+      SDL_Delay(20);
+    }
+    if (!exited) {
+      SDL_KillProcess(proc, true);
+      SDL_WaitProcess(proc, true, &code);
+    }
+  }
+  drain();
   SDL_DestroyProcess(proc);
-  res.exit_code = code;
+  res.exit_code = (!res.timed_out && exited) ? code : -1;
   return res;
 }
 
@@ -220,11 +268,157 @@ int main(int argc, char** argv) {
   }
   Check(grid_files == 4, "--steam-button wrote all 4 Steam grid art images");
 
+  // 5a. Non-zero child exit with a fresh run log (portable default userdata -> userdata/logs/t81.log)
+  const fs::path shot_fail_log = tmp.path / "shot_fail_log.bmp";
+  WriteText(stub_t81,
+            "#!/bin/sh\n"
+            "mkdir -p \"" +
+                (stage / "userdata" / "logs").string() +
+                "\"\n"
+                "printf 'boom\\n' > \"" +
+                (stage / "userdata" / "logs" / "t81.log").string() +
+                "\"\n"
+                "exit 42\n");
+  chmod(stub_t81.c_str(), 0755);
+  const RunResult fail_with_log = RunProcess(
+      {staged_launcher.string(), "--winsize=640x360", "--autostart=0", "--shot=" + shot_fail_log.string()}, {});
+  Check(fail_with_log.exit_code == 0, "non-zero child exit with fresh log returns cleanly to launcher");
+  Check(fail_with_log.stderr_text.find("t81 exited with code 42 - see userdata/logs/t81.log") != std::string::npos,
+        "non-zero child exit with fresh log points to userdata/logs/t81.log");
+  Check(fs::exists(shot_fail_log) && ValidLitBmp(shot_fail_log),
+        "launcher rendered non-zero exit message cleanly");
+
+  // 5b. Non-zero child exit with a fresh run log under $HOME -> ~-shortened path
+  const fs::path ud_home = tmp.path / "ud_home";
+  const fs::path shot_fail_home = tmp.path / "shot_fail_home.bmp";
+  WriteText(stub_t81,
+            "#!/bin/sh\n"
+            "mkdir -p \"" +
+                (ud_home / "logs").string() +
+                "\"\n"
+                "printf 'boom\\n' > \"" +
+                (ud_home / "logs" / "t81.log").string() +
+                "\"\n"
+                "exit 42\n");
+  chmod(stub_t81.c_str(), 0755);
+  const RunResult fail_home_log = RunProcess(
+      {staged_launcher.string(), "--userdata=" + ud_home.string(), "--winsize=640x360", "--autostart=0",
+       "--shot=" + shot_fail_home.string()},
+      {{"HOME", tmp.path.string()}});
+  Check(fail_home_log.exit_code == 0, "non-zero child exit with $HOME log returns cleanly to launcher");
+  Check(fail_home_log.stderr_text.find("t81 exited with code 42 - see ~/ud_home/logs/t81.log") != std::string::npos,
+        "non-zero child exit shortens $HOME prefix to ~ in log hint");
+  Check(fs::exists(shot_fail_home) && ValidLitBmp(shot_fail_home),
+        "launcher rendered ~-shortened log hint cleanly");
+
+  // 5c. Non-zero child exit with a pre-existing stale log does not point to the stale log
+  const fs::path ud_stale = tmp.path / "ud_stale";
+  WriteText(ud_stale / "logs" / "t81.log", "old run log\n");
+  WriteText(stub_t81, "#!/bin/sh\nexit 7\n");
+  chmod(stub_t81.c_str(), 0755);
+  const fs::path shot_stale = tmp.path / "shot_stale.bmp";
+  const RunResult fail_stale_log = RunProcess(
+      {staged_launcher.string(), "--userdata=" + ud_stale.string(), "--winsize=640x360", "--autostart=0",
+       "--shot=" + shot_stale.string()},
+      {});
+  Check(fail_stale_log.exit_code == 0, "non-zero child exit with stale log returns cleanly to launcher");
+  Check(fail_stale_log.stderr_text.find("t81 exited with code 7 (no run log written)") != std::string::npos,
+        "stale log is not attributed to a child that wrote no run log");
+
+  // 5d. Signal-terminated child (SIGKILL, e.g. entitlement crash) reports signal number
+  const fs::path ud_sig = tmp.path / "ud_sig";
+  WriteText(stub_t81, "#!/bin/sh\nkill -KILL $$\n");
+  chmod(stub_t81.c_str(), 0755);
+  const fs::path shot_sig = tmp.path / "shot_sig.bmp";
+  const RunResult fail_sig = RunProcess(
+      {staged_launcher.string(), "--userdata=" + ud_sig.string(), "--winsize=640x360", "--autostart=0",
+       "--shot=" + shot_sig.string()},
+      {});
+  Check(fail_sig.exit_code == 0, "signal-terminated child returns cleanly to launcher");
+  Check(fail_sig.stderr_text.find("t81 terminated by signal 9 (no run log written)") != std::string::npos,
+        "signal-terminated child reports signal number and missing run log");
+
+  // 6. Sending SIGTERM (SDL_EVENT_QUIT) to the launcher while a child is active terminates the child cleanly
+  const fs::path child_pid_file = tmp.path / "child_pid.txt";
+  const fs::path child_term_file = tmp.path / "child_term.txt";
+  WriteText(stub_t81,
+            "#!/bin/sh\n"
+            "sleep 30 &\n"
+            "spid=$!\n"
+            "trap 'printf got-term > \"" +
+                child_term_file.string() +
+                "\"; kill $spid 2>/dev/null; exit 0' TERM\n"
+                "printf '%d\\n' $$ > \"" +
+                child_pid_file.string() +
+                "\"\n"
+                "wait $spid\n");
+  chmod(stub_t81.c_str(), 0755);
+  {
+    const fs::path ud_quit = tmp.path / "ud_quit";
+    const std::vector<std::string> argv_quit = {staged_launcher.string(), "--userdata=" + ud_quit.string(),
+                                                "--winsize=640x360", "--autostart=0"};
+    std::vector<const char*> cargs;
+    for (const auto& a : argv_quit) cargs.push_back(a.c_str());
+    cargs.push_back(nullptr);
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(cargs.data()));
+    SDL_Environment* child_env = CreateCleanChildEnv({});
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, child_env);
+    SDL_Process* launcher_proc = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    SDL_DestroyEnvironment(child_env);
+    Check(launcher_proc != nullptr, "spawned launcher for quit-cleanup test");
+    pid_t child_pid = 0;
+    if (launcher_proc) {
+      const auto pid_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (std::chrono::steady_clock::now() < pid_deadline) {
+        const std::string txt = ReadText(child_pid_file);
+        if (!txt.empty() && txt.find('\n') != std::string::npos) {
+          child_pid = static_cast<pid_t>(std::strtol(txt.c_str(), nullptr, 10));
+          if (child_pid > 0) break;
+        }
+        SDL_Delay(25);
+      }
+      Check(child_pid > 0 && ::kill(child_pid, 0) == 0, "child stub started and is running before launcher quit");
+      Check(SDL_KillProcess(launcher_proc, false), "sent SIGTERM to launcher while child was running");
+      bool launcher_exited = false;
+      const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (std::chrono::steady_clock::now() < exit_deadline) {
+        if (SDL_WaitProcess(launcher_proc, false, nullptr)) {
+          launcher_exited = true;
+          break;
+        }
+        SDL_Delay(25);
+      }
+      if (!launcher_exited) {
+        SDL_KillProcess(launcher_proc, true);
+        SDL_WaitProcess(launcher_proc, true, nullptr);
+      }
+      SDL_DestroyProcess(launcher_proc);
+      Check(launcher_exited, "launcher exited promptly on SIGTERM while child was active");
+      if (child_pid > 0) {
+        bool child_gone = false;
+        const auto gone_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (std::chrono::steady_clock::now() < gone_deadline) {
+          if (::kill(child_pid, 0) != 0 && errno == ESRCH) {
+            child_gone = true;
+            break;
+          }
+          SDL_Delay(25);
+        }
+        if (!child_gone) ::kill(child_pid, SIGKILL);
+        Check(child_gone, "child process was terminated cleanly and not left orphaned");
+        Check(ReadText(child_term_file) == "got-term", "child received graceful SIGTERM before exit");
+      }
+    }
+  }
+
   if (g_failures != 0) {
     std::fprintf(stderr, "tempest_launcher_smoke_test: %d failure(s)\n", g_failures);
     return 1;
   }
-  std::fprintf(stdout, "tempest_launcher_smoke_test: passed (dry-run, Windows-only, child spawn, Steam shortcut)\n");
+  std::fprintf(stdout,
+               "tempest_launcher_smoke_test: passed (dry-run, Windows-only, child spawn, Steam shortcut, exit log hints, quit cleanup)\n");
   return 0;
 #endif
 }

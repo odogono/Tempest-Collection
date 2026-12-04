@@ -30,13 +30,16 @@
 #elif defined(__APPLE__)
 #include <libproc.h>
 #include <mach-o/dyld.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -869,6 +872,87 @@ SDL_Process* StartProgram(const fs::path& exe, const std::string& userdata_arg) 
   args.push_back(nullptr);
   return SDL_CreateProcess(args.data(), false);
 }
+
+// Gracefully terminates an active child game on launcher quit (SIGTERM, 2 s grace, then SIGKILL) and destroys it.
+void TerminateChildProcess(SDL_Process* proc) {
+  if (!proc) return;
+  if (!SDL_WaitProcess(proc, false, nullptr)) {
+    if (SDL_KillProcess(proc, false)) {
+      const uint64_t deadline = SDL_GetTicksNS() + 2000000000ull;
+      while (!SDL_WaitProcess(proc, false, nullptr) && SDL_GetTicksNS() < deadline) SDL_Delay(50);
+    }
+    if (!SDL_WaitProcess(proc, false, nullptr)) {
+      SDL_KillProcess(proc, true);
+      SDL_WaitProcess(proc, true, nullptr);
+    }
+  }
+  SDL_DestroyProcess(proc);
+}
+
+struct LogSnapshot {
+  bool exists = false;
+  dev_t dev = 0;
+  ino_t ino = 0;
+  int64_t mtime_sec = 0;
+  int64_t mtime_nsec = 0;
+  off_t size = 0;
+};
+
+LogSnapshot SnapshotFile(const fs::path& p) {
+  LogSnapshot s;
+  struct stat st{};
+  if (::stat(p.c_str(), &st) == 0) {
+    s.exists = true;
+    s.dev = st.st_dev;
+    s.ino = st.st_ino;
+#if defined(__APPLE__)
+    s.mtime_sec = static_cast<int64_t>(st.st_mtimespec.tv_sec);
+    s.mtime_nsec = static_cast<int64_t>(st.st_mtimespec.tv_nsec);
+#else
+    s.mtime_sec = static_cast<int64_t>(st.st_mtim.tv_sec);
+    s.mtime_nsec = static_cast<int64_t>(st.st_mtim.tv_nsec);
+#endif
+    s.size = st.st_size;
+  }
+  return s;
+}
+
+bool LogUpdatedSince(const fs::path& p, const LogSnapshot& before) {
+  const LogSnapshot after = SnapshotFile(p);
+  if (!after.exists) return false;
+  if (!before.exists) return true;
+  return after.dev != before.dev || after.ino != before.ino || after.mtime_sec != before.mtime_sec ||
+         after.mtime_nsec != before.mtime_nsec || after.size != before.size;
+}
+
+std::string FormatRunLogDisplay(const fs::path& log_path, bool portable_default) {
+  if (portable_default) {
+    return (fs::path("userdata") / "logs" / log_path.filename()).generic_string();
+  }
+  const std::string s = PathUtf8(log_path);
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    std::string h(home);
+    while (h.size() > 1 && h.back() == '/') h.pop_back();
+    if (s == h) return "~";
+    if (s.size() > h.size() && s.compare(0, h.size(), h) == 0 && s[h.size()] == '/') {
+      return "~" + s.substr(h.size());
+    }
+  }
+  return s;
+}
+
+std::string FormatChildExitMessage(const std::string& child_name, int exit_code, const fs::path& log_path,
+                                   const LogSnapshot& log_before, bool portable_default) {
+  std::string msg = (exit_code < 0 && exit_code != -255)
+                        ? (child_name + " terminated by signal " + std::to_string(-exit_code))
+                        : (child_name + " exited with code " + std::to_string(exit_code));
+  if (LogUpdatedSince(log_path, log_before)) {
+    msg += " - see " + FormatRunLogDisplay(log_path, portable_default);
+  } else {
+    msg += " (no run log written)";
+  }
+  return msg;
+}
 #endif
 
 // The view's entries for the games (their status and setup help with them).
@@ -1020,8 +1104,19 @@ int main(int argc, char** argv) {
     return 1;
   }
   SDL_SetRenderVSync(ren, 1);
-  SDL_HideCursor();   // pad / keyboard only
   if (win_w <= 0 && win_h <= 0 && settings::Num("fullscreen", 1) != 0) SDL_SetWindowFullscreen(win, true);
+  if ((SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0) SDL_HideCursor();   // pad / keyboard only
+  auto handle_window_focus = [](const SDL_Event& e) {
+    if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+      SDL_HideCursor();
+      return true;
+    }
+    if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+      SDL_ShowCursor();
+      return true;
+    }
+    return false;
+  };
 
   // the art: art/ next to the program (or Contents/Resources/art in .app), else the repo's art/panels (build/tempest)
   const fs::path repo_parent = BaseParent(base);
@@ -1070,6 +1165,8 @@ int main(int argc, char** argv) {
 #else
   SDL_Process* child_proc = nullptr;
   std::string child_name;
+  fs::path child_log_path;
+  LogSnapshot child_log_before;
 #endif
   std::string starting;        // "Starting TxK..." shown underneath while the game loads
   uint64_t ignore_until = 0;   // input that arrives just after a game quits is not for us
@@ -1201,6 +1298,8 @@ int main(int argc, char** argv) {
     child_started = SDL_GetTicksNS();
     child_pushed = 0;
 #else
+    const fs::path log_path = udir / "logs" / (std::string(g.target) + ".log");
+    const LogSnapshot log_before = SnapshotFile(log_path);
     child_proc = StartProgram(prog, userdata_arg);
     if (!child_proc) {
       starting.clear();
@@ -1208,6 +1307,8 @@ int main(int argc, char** argv) {
       return;
     }
     child_name = g.target;
+    child_log_path = log_path;
+    child_log_before = log_before;
 #endif
   };
   // ---- Steam: add the collection (Y) / its library art ----
@@ -1283,7 +1384,7 @@ int main(int argc, char** argv) {
         lview::DrawStarting(ren, -1, "CLOSING STEAM...");
         SDL_RenderPresent(ren);
         SDL_Event e;
-        while (SDL_PollEvent(&e)) {}
+        while (SDL_PollEvent(&e)) handle_window_focus(e);
         SDL_Delay(250);
         HANDLE s = FindProcess(L"steam.exe");
         if (!s) { closed = true; break; }
@@ -1311,7 +1412,7 @@ int main(int argc, char** argv) {
         lview::DrawStarting(ren, -1, "CLOSING STEAM...");
         SDL_RenderPresent(ren);
         SDL_Event e;
-        while (SDL_PollEvent(&e)) {}
+        while (SDL_PollEvent(&e)) handle_window_focus(e);
         SDL_Delay(250);
         if (!IsMacSteamRunning()) { closed = true; break; }
       }
@@ -1551,6 +1652,7 @@ int main(int argc, char** argv) {
       bool give_up = SDL_GetTicksNS() - steam_wait_start > 60000000000ull;
       SDL_Event e;
       while (SDL_PollEvent(&e)) {
+        if (handle_window_focus(e)) continue;
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) give_up = true;
       }
@@ -1607,6 +1709,7 @@ int main(int argc, char** argv) {
       }
       SDL_Event e;
       while (SDL_PollEvent(&e)) {
+        if (handle_window_focus(e)) continue;
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
       }
       continue;
@@ -1660,16 +1763,28 @@ int main(int argc, char** argv) {
         SDL_RaiseWindow(win);
         reclaim_front();
         ignore_until = SDL_GetTicksNS() + 400000000ull;
-        if (exit_code != 0) message = child_name + " exited with code " + std::to_string(exit_code);
-        if (autostart >= 0)
-          std::fprintf(stderr, "launcher: %s exited (code %d), launcher to the front\n", child_name.c_str(), exit_code);
+        if (exit_code != 0) {
+          const bool portable_default = !app.is_bundle && userdata_arg.empty();
+          message = FormatChildExitMessage(child_name, exit_code, child_log_path, child_log_before, portable_default);
+        }
+        if (autostart >= 0) {
+          if (message.empty()) {
+            std::fprintf(stderr, "launcher: %s exited (code %d), launcher to the front\n", child_name.c_str(), exit_code);
+          } else {
+            std::fprintf(stderr, "launcher: %s exited (code %d), launcher to the front; message \"%s\"\n",
+                         child_name.c_str(), exit_code, message.c_str());
+          }
+        }
         child_name.clear();
+        child_log_path.clear();
+        child_log_before = {};
       } else {
         SDL_Delay(50);
       }
       SDL_Event e;
       while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT) running = false;
+        else if (handle_window_focus(e)) {}
         else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
       }
       continue;
@@ -1681,6 +1796,7 @@ int main(int argc, char** argv) {
     while (SDL_PollEvent(&e)) {
       const bool live = SDL_GetTicksNS() >= ignore_until && (e.type == SDL_EVENT_KEY_DOWN ? focused : pad_ours);
       if (e.type == SDL_EVENT_QUIT) running = false;
+      else if (handle_window_focus(e)) {}
       else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
       else if (live && fullscreen_util::IsFullscreenToggleKey(e)) toggle_fullscreen();
       else if (menu::IsOpen()) {   // the menu reads the held state itself (below)
@@ -1919,7 +2035,10 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
   if (child) CloseHandle(child);
 #else
-  if (child_proc) SDL_DestroyProcess(child_proc);
+  if (child_proc) {
+    TerminateChildProcess(child_proc);
+    child_proc = nullptr;
+  }
 #endif
   lview::Shutdown();
   lsound::Shutdown();
