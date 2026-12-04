@@ -175,24 +175,24 @@ void TestSpinnerMath() {
   t81_persist::Spinner sp;
   // Deadzone suppresses tiny stick noise.
   Require(sp.Step(0.10f, false, false, 1.0, 0.f, 1.0) == 0, "stick deadzone");
-  // Full stick right at 1.0 speed = 4.8 units/frame -> 4, then 5 (4 + 0.8 + 4.8 = 5.6), etc.
+  // Full stick right at 1.0 speed = -4.8 units/frame (negated for MAME's near-rim direction) -> -4, then -5.
   const int s1 = sp.Step(1.0f, false, false, 1.0, 0.f, 1.0);
   const int s2 = sp.Step(1.0f, false, false, 1.0, 0.f, 1.0);
-  Require(s1 == 4 && s2 == 5, "stick fractional carry");
+  Require(s1 == -4 && s2 == -5, "stick fractional carry");
 
-  // Mouse fractional carry works independently and sums with stick.
+  // Mouse fractional carry works independently and sums with stick (negated to match near-rim direction).
   sp.Reset();
   Require(sp.Step(0.f, false, false, 1.0, 0.6f, 1.0) == 0, "mouse sub-unit carry 1");
-  Require(sp.Step(0.f, false, false, 1.0, 0.6f, 1.0) == 1, "mouse sub-unit carry 2");
+  Require(sp.Step(0.f, false, false, 1.0, 0.6f, 1.0) == -1, "mouse sub-unit carry 2");
   // Sign flip resets mouse carry instead of dragging backwards.
   Require(sp.Step(0.f, false, false, 1.0, -0.6f, 1.0) == 0, "mouse sign flip resets carry");
-  Require(sp.Step(0.f, false, false, 1.0, -0.6f, 1.0) == -1, "mouse negative carry");
+  Require(sp.Step(0.f, false, false, 1.0, -0.6f, 1.0) == 1, "mouse negative carry");
   // mouse_speed == 0 disables mouse while preserving stick/d-pad.
   sp.Reset();
-  Require(sp.Step(0.f, false, true, 1.0, 20.f, 0.0) == 4, "mouse disabled preserves d-pad");
+  Require(sp.Step(0.f, false, true, 1.0, 20.f, 0.0) == -4, "mouse disabled preserves d-pad");
   // Simultaneous d-pad + mouse sums both.
   sp.Reset();
-  Require(sp.Step(0.f, false, true, 1.0, 3.0f, 1.0) == 7, "d-pad + mouse sum");
+  Require(sp.Step(0.f, false, true, 1.0, 3.0f, 1.0) == -7, "d-pad + mouse sum");
 }
 
 }  // namespace

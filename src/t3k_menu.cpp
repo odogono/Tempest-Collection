@@ -88,7 +88,7 @@ void Install(bool from_launcher,bool profile_mode) {
   auto rem = [] { return settings::Num("native_view", 1) == 1; };
   auto sharp = [] { return settings::Num("native_view", 1) == 1 && settings::Num("sharp_vectors", 1) != 0; };
   p.Choice("Renderer", "native_view", {"1", "0"}, {"Remaster", "Original resolution (native)"});
-  auto* aspect=p.Choice("  Aspect ratio", "native_aspect", {"4:3","16:9","21:9"}, {"4:3 (original)","16:9","21:9"});
+  auto* aspect=p.Choice("  Aspect ratio", "native_aspect", {"auto","4:3","16:10","16:9","21:9"}, {"Auto (fit screen)","4:3 (original)","16:10","16:9","21:9"});
   aspect->when=rem;aspect->refresh=[](menu::Item& item){item.def_value=tempest_native::native_aspect_choice();};
   p.Choice("    HUD layout", "native_wide_hud", {"1","0"}, {"Wide corners","Original"})->when=[] {return settings::Num("native_view",1)==1&&tempest_native::native_aspect_choice()!="4:3";};
   p.Choice("  Camera view (LB)", "t3k_camera", {"0","1"}, {kCameraNames[0],kCameraNames[1]})->when=rem;

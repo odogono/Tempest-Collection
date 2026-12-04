@@ -83,7 +83,10 @@ std::string ValueText(const Item& i) {
   }
   if (i.kind == Kind::Bind) return g_capture == i.fn ? "press a button..." : controls::ButtonsFor(i.fn);
   if (i.kind == Kind::Text) {
-    if (g_edit != int(&i - g_items.data())) return settings::Str(i.key, i.def_value);
+    if (g_edit != int(&i - g_items.data())) {
+      const std::string v = settings::Str(i.key, i.def_value);
+      return v.empty() ? "Not set" : v;
+    }
     const std::string& t = g_edit_text;   // the cursor's character in brackets
     return t.substr(0, g_edit_pos) + "(" + (g_edit_pos < t.size() ? t.substr(g_edit_pos, 1) : "_") + ")" +
            (g_edit_pos < t.size() ? t.substr(g_edit_pos + 1) : "");

@@ -177,7 +177,7 @@ public:
         int cap=int(settings::Num("resolution",0)),height=cap>0?(std::min)(cap,outH):outH;
         int width=(std::max)(1,int(double(outW)*height/outH));
         if(original){width=360;height=240;}
-        float aspect=original?4.f/3:native_aspect_ratio();
+        float aspect=original?4.f/3:native_aspect_ratio(float(outW),float(outH));
         if(step_.divisions>1&&step_.index&&scene_){width=sceneWidth_;height=sceneHeight_;original=presentationOutput_;aspect=sceneAspect_;}
         sceneAspect_=aspect;
         if(!scene_||sceneWidth_!=width||sceneHeight_!=height){
@@ -426,6 +426,11 @@ private:
             if(keys[SDL_SCANCODE_RETURN])buttons|=0x2000;
             if(keys[SDL_SCANCODE_UP])buttons|=0x200;if(keys[SDL_SCANCODE_DOWN])buttons|=0x800;
             if(keys[SDL_SCANCODE_LEFT])buttons|=0x400;if(keys[SDL_SCANCODE_RIGHT])buttons|=0x100;
+            // The pad's buttons as bound in the menu, and its d-pad, with the mouse (2026-12-03, owner: in mouse
+            // mode only Back worked). Same bits as pad mode; the claw stays on the mouse (the stick is not used).
+            if(pad_){buttons|=t3k_menu::NuonButtons(controls::Held(pad_));
+                if(SDL_GetGamepadButton(pad_,SDL_GAMEPAD_BUTTON_DPAD_UP))buttons|=0x200;if(SDL_GetGamepadButton(pad_,SDL_GAMEPAD_BUTTON_DPAD_DOWN))buttons|=0x800;
+                if(SDL_GetGamepadButton(pad_,SDL_GAMEPAD_BUTTON_DPAD_LEFT))buttons|=0x400;if(SDL_GetGamepadButton(pad_,SDL_GAMEPAD_BUTTON_DPAD_RIGHT))buttons|=0x100;}
             record_.words[1]=(record_.words[1]&65535)|(buttons<<16);
         }else {
             // Preserve native signed analog axes and keyboard / d-pad (Back opens the collection menu; the Nuon
@@ -451,6 +456,10 @@ private:
         if(auto it=scheduled_.find(script_frame());it!=scheduled_.end())record_.words[1]|=uint32_t(it->second)<<16;
         if(auto it=axes_.find(script_frame());it!=axes_.end())record_.words[1]=(record_.words[1]&~0xFF00U)|(uint32_t(uint8_t(it->second))<<8);
         if(check_&&naming_&&script_frame()%4==1)record_.words[1]|=0x40000000;
+        // Test: T3K_HOLD_BUTTONS=<hex>[:picture] holds these game buttons in a check run from that picture on (menus
+        // wait for every button to be released, so start it in play; e.g. 1:3300 with --check-combat).
+        if(check_){static const char* hold=std::getenv("T3K_HOLD_BUTTONS");
+            if(hold){const char* at=std::strchr(hold,':');if(!at||frames_>=std::strtoull(at+1,nullptr,10))record_.words[1]|=uint32_t(std::strtoul(hold,nullptr,16))<<16;}}
         if(suppress_&&check_)suppress_=false;   // scripted input is not a held physical button (and save/load continuity tests need it)
         if(suppress_){bool held=(record_.words[1]>>16)!=0;record_.words[1]=0;mouseDelta_=0;suppress_=held;}
         return true;

@@ -9,9 +9,8 @@
 namespace txk_menu {
 namespace {
 
-// controls:: functions (index 0 = none) and the RetroPad button each one presses (the core maps RetroPad B to
-// Cross, A to Circle, Y to Square, X to Triangle).
-enum Fn { kNone, kCross, kCircle, kSquare, kTriangle, kL, kR, kStart, kSelect, kFnCount };
+// The RetroPad button each controls:: function (VitaFn) presses (the core maps RetroPad B to Cross, A to Circle, Y to
+// Square, X to Triangle).
 const int kBit[kFnCount] = {-1, lr::B, lr::A, lr::Y, lr::X, lr::L, lr::R, lr::START, lr::SELECT};
 
 }  // namespace
@@ -34,13 +33,13 @@ void Install(bool from_launcher) {
   p.Choice("Volume", "volume", {"0", "0.25", "0.5", "0.75", "1", "1.25", "1.5"},
            {"Off", "25%", "50%", "75%", "100%", "125%", "150%"})->def_value = "1";
   p.Button("Restart the game", kRestart, true);
-  // TxK's high scores carry the account's name (it asks for the PSN ID; txk_main.cpp SetPlayerName).
+  // TxK's high scores carry the account's name (it asks for the PSN ID; txk_main.cpp SetPlayerName, SyncBoards).
   p.Text("Player name (high scores)", "player_name", kDefaultPlayerName, 16, kPlayerName);
   p.Header("CONTROLS");
   p.Choice("Controller", "controller", {"auto"}, {"Any (last used)"})->refresh = pads::FillChoice;
-  // The game's button prompts: named for the Xbox pad (txk_main.cpp PatchPrompts), or the Vita's own symbols and
-  // SELECT / L / R (for a PlayStation pad; the buttons stay where they are: Select = LB, L / R = LT / RT).
-  p.Choice("Button prompts", "button_prompts", {"xbox", "playstation"}, {"Xbox (A B X Y)", "PlayStation (original)"});
+  // The game's button prompts name the pad buttons the Vita's are on (txk_main.cpp PatchPrompts): Xbox names, or
+  // PlayStation ones (the Cross / Circle / Square / Triangle symbols, L1 / R1 / L2 / R2).
+  p.Choice("Button prompts", "button_prompts", {"xbox", "playstation"}, {"Xbox (A B LB LT)", "PlayStation (Cross L1 L2)"});
   p.Binds();
   p.Header("PICTURE");
   p.Button("Fullscreen", menu::kToggleFullscreen);
@@ -60,6 +59,12 @@ uint16_t VitaButtons(uint32_t held) {
   for (int f = kCross; f < kFnCount; ++f)
     if (controls::FnHeld(held, f)) b |= uint16_t(1u << kBit[f]);
   return b;
+}
+
+int PadButtonFor(int fn) {
+  for (int b = 0; b < controls::kButtonCount; ++b)
+    if (controls::FnOf(b) == fn) return b;
+  return -1;
 }
 
 }  // namespace txk_menu
