@@ -9,6 +9,34 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 S = 1024   # drawn large, then scaled down
 
 
+CLAW_PTS = [(0.20, 0.30), (0.12, 0.66), (0.50, 0.90), (0.88, 0.66), (0.80, 0.30),
+            (0.67, 0.60), (0.50, 0.71), (0.33, 0.60)]
+
+
+def _draw_claw(im, inset, span, glow_radius, outline_width):
+    """Composite the Tempest claw ship (yellow-to-orange gradient, soft glow, dark rim) onto `im`."""
+    poly = [(inset + x * span, inset + y * span) for x, y in CLAW_PTS]
+    claw = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    grad = Image.new('RGBA', (S, S))
+    gd = ImageDraw.Draw(grad)
+    y0 = inset + 0.30 * span
+    y_span = 0.60 * span
+    for y in range(S):
+        t = min(1.0, max(0.0, (y - y0) / y_span))
+        gd.line((0, y, S, y), fill=(255, int(240 - 120 * t), int(60 - 50 * t), 255))
+    m = Image.new('L', (S, S), 0)
+    ImageDraw.Draw(m).polygon(poly, fill=255)
+    claw.paste(grad, (0, 0), m)
+
+    glow = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).polygon(poly, fill=(255, 200, 40, 160))
+    glow = glow.filter(ImageFilter.GaussianBlur(glow_radius))
+    im = Image.alpha_composite(im, glow)
+    im = Image.alpha_composite(im, claw)
+    ImageDraw.Draw(im).polygon(poly, outline=(120, 50, 0, 255), width=outline_width)
+    return im
+
+
 def draw():
     im = Image.new('RGBA', (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
@@ -26,26 +54,7 @@ def draw():
     ImageDraw.Draw(mask).ellipse((52, 52, S - 52, S - 52), fill=255)
     im.paste(lanes, (0, 0), Image.composite(lanes, Image.new('RGBA', (S, S)), mask).split()[3])
     # the claw: two prongs joined at the bottom (Tempest's ship), yellow to orange
-    pts = [(0.20, 0.30), (0.12, 0.66), (0.50, 0.90), (0.88, 0.66), (0.80, 0.30),
-           (0.67, 0.60), (0.50, 0.71), (0.33, 0.60)]
-    poly = [(x * S, y * S) for x, y in pts]
-    claw = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    grad = Image.new('RGBA', (S, S))
-    gd = ImageDraw.Draw(grad)
-    for y in range(S):
-        t = min(1.0, max(0.0, (y / S - 0.3) / 0.6))
-        gd.line((0, y, S, y), fill=(255, int(240 - 120 * t), int(60 - 50 * t), 255))
-    m = Image.new('L', (S, S), 0)
-    ImageDraw.Draw(m).polygon(poly, fill=255)
-    claw.paste(grad, (0, 0), m)
-    # a dark rim and a soft glow behind
-    glow = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).polygon(poly, fill=(255, 200, 40, 160))
-    glow = glow.filter(ImageFilter.GaussianBlur(26))
-    im = Image.alpha_composite(im, glow)
-    im = Image.alpha_composite(im, claw)
-    ImageDraw.Draw(im).polygon(poly, outline=(120, 50, 0, 255), width=10)
-    return im
+    return _draw_claw(im, inset=0.0, span=S, glow_radius=26, outline_width=10)
 
 
 def draw_macos():
@@ -97,32 +106,7 @@ def draw_macos():
     )
     im.paste(lanes, (0, 0), Image.composite(lanes, Image.new('RGBA', (S, S)), mask).split()[3])
 
-    # Yellow-to-orange gradient claw ship centered inside the tile, with warm glow and dark rim.
-    pts = [(0.20, 0.30), (0.12, 0.66), (0.50, 0.90), (0.88, 0.66), (0.80, 0.30),
-           (0.67, 0.60), (0.50, 0.71), (0.33, 0.60)]
-    inset = pad + tile * 0.04
-    span = tile * 0.92
-    poly = [(inset + x * span, inset + y * span) for x, y in pts]
-
-    claw = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    grad = Image.new('RGBA', (S, S))
-    gd = ImageDraw.Draw(grad)
-    y0 = inset + 0.30 * span
-    y_span = 0.60 * span
-    for y in range(S):
-        t = min(1.0, max(0.0, (y - y0) / y_span))
-        gd.line((0, y, S, y), fill=(255, int(240 - 120 * t), int(60 - 50 * t), 255))
-    m = Image.new('L', (S, S), 0)
-    ImageDraw.Draw(m).polygon(poly, fill=255)
-    claw.paste(grad, (0, 0), m)
-
-    glow = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).polygon(poly, fill=(255, 200, 40, 160))
-    glow = glow.filter(ImageFilter.GaussianBlur(22))
-    im = Image.alpha_composite(im, glow)
-    im = Image.alpha_composite(im, claw)
-    ImageDraw.Draw(im).polygon(poly, outline=(120, 50, 0, 255), width=9)
-    return im
+    return _draw_claw(im, inset=pad + tile * 0.04, span=tile * 0.92, glow_radius=22, outline_width=9)
 
 
 def main():

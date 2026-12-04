@@ -183,7 +183,7 @@ if(BUILD_TESTING)
   target_include_directories(app_icon_test PRIVATE src)
   target_link_libraries(app_icon_test PRIVATE SDL3::SDL3-static)
   target_compile_definitions(app_icon_test PRIVATE _CRT_SECURE_NO_WARNINGS)
-  add_test(NAME app_icon COMMAND app_icon_test "${CMAKE_SOURCE_DIR}")
+  add_test(NAME app_icon WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" COMMAND app_icon_test)
 
   if(APPLE)
     add_test(NAME macos_package_signing COMMAND bash "${CMAKE_SOURCE_DIR}/tests/test_package_macos_signing.sh")

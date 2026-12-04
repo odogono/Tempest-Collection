@@ -4,7 +4,14 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -25,9 +32,22 @@ void TouchFile(const fs::path& p) {
   out << "placeholder";
 }
 
-struct TempDirGuard {
+struct TempDir {
   fs::path root;
-  ~TempDirGuard() {
+  TempDir() {
+    static std::mt19937_64 rng{std::random_device{}()};
+#ifdef _WIN32
+    const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+    root = fs::temp_directory_path() /
+           ("tempest_app_icon_test_" + std::to_string(pid) + "_" + std::to_string(rng()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+  }
+  ~TempDir() {
     std::error_code ec;
     if (!root.empty()) fs::remove_all(root, ec);
   }
@@ -35,20 +55,19 @@ struct TempDirGuard {
 
 }  // namespace
 
-int main(int argc, char** argv) {
-  TempDirGuard tmp{fs::temp_directory_path() / "tempest_app_icon_test"};
+int main() {
+  TempDir tmp;
   std::error_code ec;
-  fs::remove_all(tmp.root, ec);
-  fs::create_directories(tmp.root);
 
-  // 1. Bundled Contents/Resources/AppIcon.png takes precedence over unbundled dev-tree icon.
+  // 1. Bundled Contents/Resources/AppIcon.png takes precedence over both dev-tree probe locations.
   {
     const fs::path repo = tmp.root / "bundled_case";
     const fs::path bundle_res = repo / "TempestCollection.app" / "Contents" / "Resources";
     const fs::path bundle_macos = repo / "TempestCollection.app" / "Contents" / "MacOS";
     const fs::path bundled_png = bundle_res / "AppIcon.png";
     TouchFile(bundled_png);
-    TouchFile(repo / "res" / "icon_macos_1024.png");
+    TouchFile(bundle_macos.parent_path() / "res" / "icon_macos_1024.png");
+    TouchFile(bundle_macos.parent_path().parent_path() / "res" / "icon_macos_1024.png");
 
     path_util::AppPaths app;
     app.is_bundle = true;
@@ -56,7 +75,7 @@ int main(int argc, char** argv) {
     app.exe_dir = bundle_macos;
 
     Expect(app_icon::ResolveMacIconPngPath(app) == bundled_png,
-           "bundled Contents/Resources/AppIcon.png is resolved first");
+           "bundled Contents/Resources/AppIcon.png takes precedence over probed dev-tree PNGs");
   }
 
   // 2. Unbundled single-config dev build (build/<exe>) resolves ../res/icon_macos_1024.png.
@@ -101,10 +120,10 @@ int main(int argc, char** argv) {
            "SetAppWindowIcon(nullptr, ...) returns false safely");
   }
 
-  // 5. Real SDL_LoadPNG decode of committed res/icon_macos_1024.png confirms native 1024x1024 asset.
-  if (argc >= 2 && argv[1] && *argv[1]) {
-    const fs::path src_png = path_util::Utf8Path(argv[1]) / "res" / "icon_macos_1024.png";
-    Expect(fs::is_regular_file(src_png, ec), "committed res/icon_macos_1024.png exists");
+  // 5. Real SDL_LoadPNG decode of committed res/icon_macos_1024.png (CTest sets WORKING_DIRECTORY to source root).
+  {
+    const fs::path src_png = fs::current_path(ec) / "res" / "icon_macos_1024.png";
+    Expect(!ec && fs::is_regular_file(src_png, ec), "committed res/icon_macos_1024.png exists");
     SDL_Surface* surf = SDL_LoadPNG(path_util::PathUtf8(src_png).c_str());
     Expect(surf != nullptr, "SDL_LoadPNG decodes res/icon_macos_1024.png");
     if (surf) {
