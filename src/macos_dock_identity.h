@@ -15,6 +15,7 @@
 
 namespace macos_dock {
 
+inline constexpr const char* kDefaultBundleId = "io.github.odogono.TempestCollection";
 inline constexpr uint64_t kDefaultForwardDebounceNs = 120000000ull;  // 120 ms
 
 // Returns true if argv[1..argc-1] contains the exact "--from-launcher" flag.
@@ -58,11 +59,23 @@ inline bool ShouldDebounceForward(uint64_t now_ns, uint64_t prev_ns,
   return prev_ns != 0 && now_ns >= prev_ns && (now_ns - prev_ns) < window_ns;
 }
 
-// Returns true if `bundle_id` or `exe_name` belongs to Tempest Collection's launcher process.
+// Returns true only when an Accessory child's SDL_EVENT_QUIT came from an explicit app-menu Quit
+// (Cmd+Q -> terminate:), NOT from clicking a windowed game's close button or receiving SIGINT/SIGTERM.
+inline bool ShouldTerminateParentOnChildQuit(bool accessory_mode, bool app_quit_requested) {
+  return accessory_mode && app_quit_requested;
+}
+
+// Returns true if `parent_bundle_id` or `parent_exe_name` belongs to Tempest Collection's launcher process.
+// When `self_bundle_id` is non-empty (e.g., an APP_BUNDLE_ID override in Info.plist), matching it also succeeds.
 // Used as a safety guard before an Accessory child forwards Cmd+Q to its parent PID.
-inline bool IsTempestLauncherIdentity(const char* bundle_id, const char* exe_name) {
-  if (bundle_id && std::strcmp(bundle_id, "io.github.odogono.TempestCollection") == 0) return true;
-  if (exe_name && (std::strcmp(exe_name, "TempestCollection") == 0 || std::strcmp(exe_name, "tempest") == 0)) {
+inline bool IsTempestLauncherIdentity(const char* parent_bundle_id, const char* parent_exe_name,
+                                      const char* self_bundle_id = nullptr) {
+  if (parent_bundle_id && *parent_bundle_id) {
+    if (self_bundle_id && *self_bundle_id && std::strcmp(parent_bundle_id, self_bundle_id) == 0) return true;
+    if (std::strcmp(parent_bundle_id, kDefaultBundleId) == 0) return true;
+  }
+  if (parent_exe_name &&
+      (std::strcmp(parent_exe_name, "TempestCollection") == 0 || std::strcmp(parent_exe_name, "tempest") == 0)) {
     return true;
   }
   return false;
@@ -77,8 +90,9 @@ void ConfigureChildBeforeInit(bool from_launcher);
 
 // Call AFTER SDL_Init() in a child game process.
 // Explicitly applies NSApplicationActivationPolicyAccessory when in hidden-Dock mode (bare Mach-O
-// binaries otherwise stay at Prohibited when SDL skips Regular) so the window can take key focus.
-void ConfigureChildAfterInit(bool from_launcher);
+// binaries otherwise stay at Prohibited when SDL skips Regular) and intercepts the synthesized Quit
+// menu item (Cmd+Q) so OnChildQuit() distinguishes Cmd+Q from window-close and signal quits.
+void ConfigureChildAfterInit();
 
 // Registers the child game's main SDL_Window for initial activation and launcher-forwarded raise /
 // deminiaturize notifications. Call after SDL_CreateWindow() + initial SDL_SetWindowFullscreen().
@@ -90,10 +104,11 @@ void UnregisterChildWindow();
 // Returns true if this child process is running in Accessory (hidden-Dock) mode.
 bool IsChildAccessoryMode();
 
-// Terminates the parent Tempest Collection launcher cleanly when Cmd+Q (SDL_EVENT_QUIT) hits an
-// Accessory child process, aligning with Dock -> Quit on the launcher (ADR 0005 / #28).
-// No-op outside Accessory mode or if the parent PID is not TempestCollection/tempest.
-void TerminateParentLauncher();
+// Call on SDL_EVENT_QUIT in a child game process.
+// Terminates the parent Tempest Collection launcher only when running in Accessory mode AND the quit
+// came from Cmd+Q / app-menu Terminate (not red-X window close or SIGINT/SIGTERM), guarded by
+// IsTempestLauncherIdentity().
+void OnChildQuit();
 
 // Call in the launcher AFTER SDL_Init() and SDL_CreateWindow().
 // Installs an NSApplicationDidBecomeActiveNotification observer and a non-destructive
@@ -111,11 +126,11 @@ void ForwardActivationToActiveChild();
 #else
 
 inline void ConfigureChildBeforeInit(bool) {}
-inline void ConfigureChildAfterInit(bool) {}
+inline void ConfigureChildAfterInit() {}
 inline void RegisterChildWindow(SDL_Window*) {}
 inline void UnregisterChildWindow() {}
 inline bool IsChildAccessoryMode() { return false; }
-inline void TerminateParentLauncher() {}
+inline void OnChildQuit() {}
 inline void InstallLauncherForwarder() {}
 inline void SetLauncherActiveChild(int) {}
 inline void ForwardActivationToActiveChild() {}
@@ -125,10 +140,20 @@ inline void ForwardActivationToActiveChild() {}
 // RAII helper ensuring UnregisterChildWindow() runs before SDL_DestroyWindow() on all return paths.
 class ScopedChildWindow {
  public:
-  explicit ScopedChildWindow(SDL_Window* win) { RegisterChildWindow(win); }
-  ~ScopedChildWindow() { UnregisterChildWindow(); }
+  explicit ScopedChildWindow(SDL_Window* win) : active_(win != nullptr) {
+    if (active_) RegisterChildWindow(win);
+  }
+  ~ScopedChildWindow() { Reset(); }
+  void Reset() {
+    if (!active_) return;
+    active_ = false;
+    UnregisterChildWindow();
+  }
   ScopedChildWindow(const ScopedChildWindow&) = delete;
   ScopedChildWindow& operator=(const ScopedChildWindow&) = delete;
+
+ private:
+  bool active_ = false;
 };
 
 }  // namespace macos_dock

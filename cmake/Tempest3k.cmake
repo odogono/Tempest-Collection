@@ -8,13 +8,11 @@ add_executable(t3k src/t3k_main.cpp
   src/volume.cpp src/runlog.cpp src/settings.cpp src/menu.cpp src/pixfont.cpp
   src/controls.cpp src/pads.cpp src/crt.cpp src/crt_menu.cpp)
 target_compile_definitions(t3k PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-target_link_libraries(t3k PRIVATE SDL3::SDL3-static)
+target_link_libraries(t3k PRIVATE SDL3::SDL3-static macos_dock_identity)
 if(WIN32)
   set_target_properties(t3k PROPERTIES WIN32_EXECUTABLE TRUE)
   target_sources(t3k PRIVATE res/t2k.rc)
   target_link_libraries(t3k PRIVATE winmm)
-elseif(APPLE)
-  target_sources(t3k PRIVATE src/macos_dock_identity.mm)
 endif()
 
 include(CTest)

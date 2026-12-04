@@ -9,9 +9,8 @@
 
 namespace {
 
-NSString* const kRaiseChildNotification = @"io.github.odogono.TempestCollection.RaiseChild";
-
 std::atomic<bool> g_child_accessory_mode{false};
+std::atomic<bool> g_child_app_quit_requested{false};
 std::atomic<pid_t> g_active_child_pid{0};
 std::atomic<bool> g_forward_active{false};
 std::atomic<uint64_t> g_last_forward_ns{0};
@@ -20,6 +19,16 @@ SDL_Window* g_registered_child_win = nullptr;
 id g_child_raise_obs = nil;
 id g_child_active_obs = nil;
 id g_launcher_active_obs = nil;
+
+NSString* EffectiveBundleIdentifier() {
+  NSString* bid = [[NSBundle mainBundle] bundleIdentifier];
+  if (bid && [bid length] > 0) return bid;
+  return [NSString stringWithUTF8String:macos_dock::kDefaultBundleId];
+}
+
+NSString* RaiseChildNotificationName() {
+  return [EffectiveBundleIdentifier() stringByAppendingString:@".RaiseChild"];
+}
 
 void RaiseRegisteredChildWindow() {
   @autoreleasepool {
@@ -58,7 +67,7 @@ void DoForwardToActiveChild() {
     [child activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
 #pragma clang diagnostic pop
     NSString* pidStr = [NSString stringWithFormat:@"%d", (int)pid];
-    [[NSDistributedNotificationCenter defaultCenter] postNotificationName:kRaiseChildNotification
+    [[NSDistributedNotificationCenter defaultCenter] postNotificationName:RaiseChildNotificationName()
                                                                    object:pidStr
                                                                  userInfo:nil
                                                        deliverImmediately:YES];
@@ -66,6 +75,20 @@ void DoForwardToActiveChild() {
 }
 
 }  // namespace
+
+// Intercepts SDL3's synthesized "Quit" NSMenuItem (Cmd+Q -> @selector(terminate:)) on Accessory
+// child processes so OnChildQuit() can distinguish explicit Cmd+Q from window-close (red X) and
+// signal-driven SDL_EVENT_QUIT events.
+@interface TempestChildQuitHandler : NSObject
+- (void)handleAppQuit:(id)sender;
+@end
+
+@implementation TempestChildQuitHandler
+- (void)handleAppQuit:(id)sender {
+  g_child_app_quit_requested.store(true);
+  [NSApp terminate:sender];
+}
+@end
 
 // Non-destructive NSApplicationDelegate proxy that intercepts Dock-icon clicks while a child game
 // is running and forwards every other delegate selector (applicationShouldTerminate:, openFile:,
@@ -99,21 +122,44 @@ void DoForwardToActiveChild() {
 
 @end
 
+static TempestChildQuitHandler* g_child_quit_handler = nil;
 static TempestLauncherDelegateProxy* g_delegate_proxy = nil;
+
+namespace {
+
+void InstallChildQuitMenuInterceptor() {
+  NSMenu* mainMenu = [NSApp mainMenu];
+  if (!mainMenu) return;
+  if (!g_child_quit_handler) {
+    g_child_quit_handler = [[TempestChildQuitHandler alloc] init];
+  }
+  for (NSMenuItem* topItem in [mainMenu itemArray]) {
+    NSMenu* submenu = [topItem submenu];
+    if (!submenu) continue;
+    for (NSMenuItem* item in [submenu itemArray]) {
+      if ([item action] == @selector(terminate:)) {
+        [item setTarget:g_child_quit_handler];
+        [item setAction:@selector(handleAppQuit:)];
+      }
+    }
+  }
+}
+
+}  // namespace
 
 namespace macos_dock {
 
 void ConfigureChildBeforeInit(bool from_launcher) {
   const bool want_accessory = ShouldUseAccessoryPolicy(from_launcher);
   g_child_accessory_mode.store(want_accessory);
+  g_child_app_quit_requested.store(false);
   if (want_accessory) {
     // Prevent SDL3's Cocoa_RegisterApp from promoting this process to NSApplicationActivationPolicyRegular.
     SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
   }
 }
 
-void ConfigureChildAfterInit(bool from_launcher) {
-  (void)from_launcher;
+void ConfigureChildAfterInit() {
   if (!g_child_accessory_mode.load()) return;
   @autoreleasepool {
     if (!NSApp) return;
@@ -122,6 +168,7 @@ void ConfigureChildAfterInit(bool from_launcher) {
     if ([NSApp activationPolicy] != NSApplicationActivationPolicyAccessory) {
       [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     }
+    InstallChildQuitMenuInterceptor();
   }
 }
 
@@ -133,7 +180,7 @@ void RegisterChildWindow(SDL_Window* win) {
     if (!g_child_raise_obs) {
       NSString* pidStr = [NSString stringWithFormat:@"%d", (int)getpid()];
       g_child_raise_obs = [[NSDistributedNotificationCenter defaultCenter]
-          addObserverForName:kRaiseChildNotification
+          addObserverForName:RaiseChildNotificationName()
                       object:pidStr
                        queue:[NSOperationQueue mainQueue]
                   usingBlock:^(NSNotification*) {
@@ -170,17 +217,21 @@ bool IsChildAccessoryMode() {
   return g_child_accessory_mode.load();
 }
 
-void TerminateParentLauncher() {
-  if (!g_child_accessory_mode.load()) return;
+void OnChildQuit() {
+  if (!ShouldTerminateParentOnChildQuit(g_child_accessory_mode.load(), g_child_app_quit_requested.load())) {
+    return;
+  }
   @autoreleasepool {
     const pid_t ppid = getppid();
     if (ppid <= 1) return;
     NSRunningApplication* parent = [NSRunningApplication runningApplicationWithProcessIdentifier:ppid];
     if (!parent || parent.terminated) return;
-    const char* bid = parent.bundleIdentifier ? [parent.bundleIdentifier UTF8String] : nullptr;
+    const char* parent_bid = parent.bundleIdentifier ? [parent.bundleIdentifier UTF8String] : nullptr;
     NSString* exeLeaf = parent.executableURL ? [parent.executableURL lastPathComponent] : nil;
-    const char* exe = exeLeaf ? [exeLeaf UTF8String] : nullptr;
-    if (!IsTempestLauncherIdentity(bid, exe)) return;
+    const char* parent_exe = exeLeaf ? [exeLeaf UTF8String] : nullptr;
+    NSString* selfBid = [[NSBundle mainBundle] bundleIdentifier];
+    const char* self_bid = (selfBid && [selfBid length] > 0) ? [selfBid UTF8String] : nullptr;
+    if (!IsTempestLauncherIdentity(parent_bid, parent_exe, self_bid)) return;
     [parent terminate];
   }
 }

@@ -293,7 +293,7 @@ int main(int argc,char** argv){
     fullscreen_util::ConfigureMacFullscreenHints();
     macos_dock::ConfigureChildBeforeInit(pre_from_launcher);
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMEPAD)){std::fprintf(stderr,"SDL: %s\n",SDL_GetError());return 1;}
-    macos_dock::ConfigureChildAfterInit(pre_from_launcher);
+    macos_dock::ConfigureChildAfterInit();
     const path_util::AppPaths app_paths=path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
     collection.userdata=app_paths.userdata_dir;
     std::string disc,scenario;std::vector<std::pair<std::string,std::string>> overrides;

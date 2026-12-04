@@ -53,11 +53,24 @@ void TestDebounce() {
   Check(!macos_dock::ShouldDebounceForward(500, 1000, w), "clock wrap/backwards should not stall forwarding");
 }
 
+void TestQuitPropagationDecision() {
+  Check(!macos_dock::ShouldTerminateParentOnChildQuit(false, false), "standalone non-app quit must not kill parent");
+  Check(!macos_dock::ShouldTerminateParentOnChildQuit(false, true), "standalone Cmd+Q must not kill parent");
+  Check(!macos_dock::ShouldTerminateParentOnChildQuit(true, false),
+        "Accessory window-close or signal SDL_EVENT_QUIT must return to launcher, not kill parent");
+  Check(macos_dock::ShouldTerminateParentOnChildQuit(true, true),
+        "Accessory Cmd+Q (app-menu terminate) should propagate quit to parent launcher");
+}
+
 void TestLauncherIdentityGuard() {
   Check(macos_dock::IsTempestLauncherIdentity("io.github.odogono.TempestCollection", "TempestCollection"),
         "bundled TempestCollection matches");
   Check(macos_dock::IsTempestLauncherIdentity("io.github.odogono.TempestCollection", nullptr),
         "bundle ID alone matches");
+  Check(macos_dock::IsTempestLauncherIdentity("com.example.CustomTempest", nullptr, "com.example.CustomTempest"),
+        "custom APP_BUNDLE_ID matching self bundle ID matches");
+  Check(!macos_dock::IsTempestLauncherIdentity("com.example.OtherApp", nullptr, "com.example.CustomTempest"),
+        "mismatched custom bundle ID must not match");
   Check(macos_dock::IsTempestLauncherIdentity(nullptr, "TempestCollection"), "TempestCollection exe matches");
   Check(macos_dock::IsTempestLauncherIdentity(nullptr, "tempest"), "dev build tempest exe matches");
   Check(!macos_dock::IsTempestLauncherIdentity("com.apple.Terminal", "Terminal"), "Terminal.app must not match");
@@ -97,6 +110,7 @@ int main() {
   TestFromLauncherFlag();
   TestAccessoryPolicyDecisions();
   TestDebounce();
+  TestQuitPropagationDecision();
   TestLauncherIdentityGuard();
 #ifdef __APPLE__
   TestMacBackgroundAppHint();

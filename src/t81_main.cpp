@@ -272,7 +272,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  if (!headless) macos_dock::ConfigureChildAfterInit(from_launcher);
+  if (!headless) macos_dock::ConfigureChildAfterInit();
   const path_util::AppPaths app = path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
   const fs::path& base = app.resources_dir;
   const bool userdata_given = !userdata.empty();
@@ -405,7 +405,7 @@ int main(int argc, char** argv) {
   if (!crt::Init(ren)) std::fprintf(stderr, "crt: unavailable on renderer %s\n", SDL_GetRendererName(ren));
   SDL_Texture* crt_scene = nullptr;   // the picture before the CRT shader (window-sized)
   if (settings::Num("fullscreen", 1) != 0 && win_w <= 0) SDL_SetWindowFullscreen(win, true);
-  macos_dock::RegisterChildWindow(win);
+  macos_dock::ScopedChildWindow dock_window(win);
   SDL_SetRenderVSync(ren, settings::Num("vsync", 1) != 0 ? 1 : 0);
   SDL_HideCursor();
   SDL_Texture* tex = nullptr;
@@ -455,7 +455,7 @@ int main(int argc, char** argv) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_EVENT_QUIT) {
-        if (macos_dock::IsChildAccessoryMode()) macos_dock::TerminateParentLauncher();
+        macos_dock::OnChildQuit();
         running = false;
       }
       else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !menu::IsOpen()) menu::Open();
@@ -652,7 +652,7 @@ int main(int argc, char** argv) {
   if (crt_scene) SDL_DestroyTexture(crt_scene);
   crt::Shutdown();
   SDL_DestroyRenderer(ren);
-  macos_dock::UnregisterChildWindow();
+  dock_window.Reset();
   SDL_DestroyWindow(win);
   SDL_Quit();
   return 0;

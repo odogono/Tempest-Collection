@@ -358,7 +358,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
-  if (!headless) macos_dock::ConfigureChildAfterInit(from_launcher);
+  if (!headless) macos_dock::ConfigureChildAfterInit();
   // Saves / settings next to the program (or ~/Library/Application Support/TempestCollection/userdata inside a macOS
   // .app bundle) unless --userdata= was given.
   const path_util::AppPaths app_paths = path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
@@ -522,7 +522,7 @@ int main(int argc, char** argv) {
   SDL_Window* win = SDL_CreateWindow("Tempest 2000", win_w, win_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   app_icon::SetAppWindowIcon(win, app_paths);
   if (settings::Num("fullscreen", 1) != 0 && !winsize_given) SDL_SetWindowFullscreen(win, true);
-  macos_dock::RegisterChildWindow(win);
+  macos_dock::ScopedChildWindow dock_window(win);
   // SDL's GPU renderer (D3D12) for the CRT shaders; the default renderer if it isn't available (no CRT then).
   SDL_Renderer* ren = crt::CreateRenderer(win);
   if (ren && !crt::Init(ren)) std::fprintf(stderr, "crt: unavailable on renderer %s\n", SDL_GetRendererName(ren));
@@ -602,7 +602,7 @@ int main(int argc, char** argv) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_EVENT_QUIT) {
-        if (macos_dock::IsChildAccessoryMode()) macos_dock::TerminateParentLauncher();
+        macos_dock::OnChildQuit();
         running = false;
       }
       else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) SDL_HideCursor();   // no mouse use: keep it out of view
@@ -1068,7 +1068,7 @@ int main(int argc, char** argv) {
   if (audio) SDL_DestroyAudioStream(audio);
   crt::Shutdown();
   SDL_DestroyRenderer(ren);
-  macos_dock::UnregisterChildWindow();
+  dock_window.Reset();
   SDL_DestroyWindow(win);
   SDL_Quit();
   return 0;
