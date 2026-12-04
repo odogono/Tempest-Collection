@@ -48,6 +48,7 @@
 #include <string>
 #include <vector>
 
+#include "fullscreen_util.h"
 #include "launcher_sound.h"
 #include "launcher_view.h"
 #include "menu.h"
@@ -999,10 +1000,8 @@ int main(int argc, char** argv) {
   SetProcessDPIAware();
   // The Deck: the pad must reach the launcher after a Steam game even before it has input focus (see bg_ok).
   if (UnderWine()) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-#elif defined(__APPLE__)
-  // Borderless desktop fullscreen stays seamlessly underneath spawned games without macOS Space-swipe animations.
-  SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
 #endif
+  fullscreen_util::ConfigureMacFullscreenHints();
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
@@ -1683,6 +1682,7 @@ int main(int argc, char** argv) {
       const bool live = SDL_GetTicksNS() >= ignore_until && (e.type == SDL_EVENT_KEY_DOWN ? focused : pad_ours);
       if (e.type == SDL_EVENT_QUIT) running = false;
       else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
+      else if (live && fullscreen_util::IsFullscreenToggleKey(e)) toggle_fullscreen();
       else if (menu::IsOpen()) {   // the menu reads the held state itself (below)
       } else if (more_open) {   // the MORE LLAMASOFT list: up / down, A opens the page, B / Back / Esc closes
         if (e.type == SDL_EVENT_KEY_DOWN && live) {
@@ -1723,16 +1723,6 @@ int main(int argc, char** argv) {
           case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: request_start(sel); break;
           case SDL_SCANCODE_S: steam_button(); break;
           case SDL_SCANCODE_ESCAPE: if (!e.key.repeat && pending < 0) open_menu(); break;
-          case SDL_SCANCODE_F11:
-            toggle_fullscreen();
-            break;
-#ifdef __APPLE__
-          case SDL_SCANCODE_F:
-            if ((e.key.mod & SDL_KMOD_GUI) && (e.key.mod & SDL_KMOD_CTRL) &&
-                !(e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
-              toggle_fullscreen();
-            break;
-#endif
           default: break;
         }
       } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && live) {

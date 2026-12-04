@@ -166,6 +166,12 @@ if(BUILD_TESTING)
   target_include_directories(macos_bundle_paths_test PRIVATE src)
   target_compile_definitions(macos_bundle_paths_test PRIVATE _CRT_SECURE_NO_WARNINGS)
   add_test(NAME macos_bundle_paths COMMAND macos_bundle_paths_test)
+
+  add_executable(fullscreen_util_test tests/fullscreen_util_test.cpp)
+  target_include_directories(fullscreen_util_test PRIVATE src)
+  target_link_libraries(fullscreen_util_test PRIVATE SDL3::SDL3-static)
+  target_compile_definitions(fullscreen_util_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME fullscreen_util COMMAND fullscreen_util_test)
 endif()
 
 # TxK (PS Vita): Vita3K libretro core loaded at run time (tools/build_vita3k.sh on macOS ->

@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "controls.h"
+#include "fullscreen_util.h"
 #include "pads.h"
 #include "gpulog.h"
 #include "jagsurvey.h"
@@ -352,6 +353,7 @@ int main(int argc, char** argv) {
     } else if (a[0] != '-') rom = a;
   }
 
+  fullscreen_util::ConfigureMacFullscreenHints();
   if (!SDL_Init(headless ? 0 : (SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
@@ -623,14 +625,7 @@ int main(int argc, char** argv) {
         remaster::SetEnabled(!remaster::Enabled());
         settings::Save("remaster", remaster::Enabled() ? "1" : "0");
         menu::Toast(remaster::Enabled() ? "Remaster on" : "Remaster off (original picture)", now);
-      } else if (e.type == SDL_EVENT_KEY_DOWN &&
-                 (e.key.scancode == SDL_SCANCODE_F11
-#ifdef __APPLE__
-                  || (e.key.scancode == SDL_SCANCODE_F &&
-                      (e.key.mod & SDL_KMOD_GUI) && (e.key.mod & SDL_KMOD_CTRL) &&
-                      !(e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
-#endif
-                 ))
+      } else if (fullscreen_util::IsFullscreenToggleKey(e))
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
       else pads::HandleEvent(e);   // controllers: every one open, see pads.h
     }
