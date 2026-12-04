@@ -710,7 +710,8 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
   return {};
 }
 
-std::vector<Game> MakeGames(const path_util::AppPaths& app, const std::string& userdata_arg = {}) {
+std::vector<Game> MakeGames(const path_util::AppPaths& app, const std::string& userdata_arg = {},
+                            bool keyboard_hints = false) {
   const fs::path& base = app.resources_dir;
   const fs::path& exe_dir = app.exe_dir;
   const bool userdata_given = !userdata_arg.empty();
@@ -745,7 +746,8 @@ std::vector<Game> MakeGames(const path_util::AppPaths& app, const std::string& u
       x.status = "Windows only";
       x.help = {std::string(x.title) + " is a Windows-only PC release on Steam.",
                 "It is not supported natively on macOS.",
-                "Hide unavailable games in Settings (Back > Launcher)."};
+                keyboard_hints ? "Hide unavailable games in Settings (Esc > Launcher)."
+                               : "Hide unavailable games in Settings (Back > Launcher)."};
     }
     else if (x.kind == Kind::Program && !fs::exists(exe_dir / x.target)) x.status = std::string(x.target) + " not found";
     else if (x.kind == Kind::Program) {
@@ -987,6 +989,14 @@ SDL_Gamepad* FirstPad() {
   SDL_free(ids);
   return pad;
 }
+#ifdef __APPLE__
+bool HasGamepad() {
+  int n = 0;
+  SDL_JoystickID* ids = SDL_GetGamepads(&n);
+  SDL_free(ids);
+  return n > 0;
+}
+#endif
 
 // The launcher menu's own actions (menu::Update returns them).
 enum LauncherAction : int { kCompressDisc = menu::kGameAction, kDeleteIso, kAskDiscAgain, kPickSG, kPickT4K,
@@ -1020,6 +1030,7 @@ int main(int argc, char** argv) {
   // --prompt-shots=<prefix> saves <prefix>N.bmp of each question (and the progress every 5 s); exits at the start warp.
   std::string answers_arg, prompt_shots;
   std::string userdata_arg;
+  std::string input_arg;   // --input=keyboard|gamepad: deterministic hint mode (tests)
   int win_w = 0, win_h = 0;
   int menu_test = 0;
   int more_test = -1;
@@ -1035,6 +1046,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]).rfind("--answers=", 0) == 0) answers_arg = argv[i] + 10;
     if (std::string(argv[i]).rfind("--prompt-shots=", 0) == 0) prompt_shots = argv[i] + 15;
     if (std::string(argv[i]).rfind("--userdata=", 0) == 0) userdata_arg = argv[i] + 11;
+    if (std::string(argv[i]).rfind("--input=", 0) == 0) input_arg = argv[i] + 8;
     if (std::string(argv[i]).rfind("--winsize=", 0) == 0) {
       int pw = 0, ph = 0;
       if (std::sscanf(argv[i] + 10, "%dx%d", &pw, &ph) == 2 && pw > 0 && ph > 0) {
@@ -1117,12 +1129,22 @@ int main(int argc, char** argv) {
   const fs::path repo_parent = BaseParent(base);
   const fs::path art = fs::exists(base / "art") ? base / "art" : repo_parent / "art" / "panels";
   lview::Init(ren, art);
+#ifdef __APPLE__
+  const bool input_locked = input_arg == "keyboard" || input_arg == "gamepad";
+  bool use_keyboard = input_arg == "keyboard" ? true : input_arg == "gamepad" ? false : !HasGamepad();
+  lview::SetKeyboardHints(use_keyboard);
+  menu::SetKeyboardHints(use_keyboard);
+#else
+  (void)input_arg;
+  const bool input_locked = true;
+  bool use_keyboard = false;
+#endif
   std::vector<Game> games;
   int sel = 0;
   // The list (again after a game, or when hide_missing changes): the selection stays on the same game if it is there.
   auto reload_games = [&] {
     const std::string was = sel < int(games.size()) ? games[sel].id : "t2k";   // (at start: Tempest 2000)
-    std::vector<Game> all = MakeGames(app, userdata_arg), shown;
+    std::vector<Game> all = MakeGames(app, userdata_arg, use_keyboard), shown;
     if (settings::Num("hide_missing", 0) != 0)
       for (Game& g : all)
         if (!Missing(g)) shown.push_back(g);
@@ -1340,12 +1362,45 @@ int main(int argc, char** argv) {
     shortcut = steamsc::Find(SteamRoots(), steam_match_names);
     std::string hint;
     if (!shortcut.config.empty() && fs::exists(steam_art)) {
-      if (shortcut.found) hint = "Y  STEAM ART";
-      else if (!UnderWine()) hint = "Y  ADD TO STEAM";
+      const char* key =
+#ifdef __APPLE__
+          use_keyboard ? "S  " :
+#endif
+          "Y  ";
+      if (shortcut.found) hint = std::string(key) + "STEAM ART";
+      else if (!UnderWine()) hint = std::string(key) + "ADD TO STEAM";
     }
     lview::SetExtraHint(hint);
   };
   refresh_steam();
+#ifdef __APPLE__
+  auto steam_confirm_msg = [&] {
+    return use_keyboard ? "Steam closes for a moment to add it - press S again"
+                        : "Steam closes for a moment to add it - press Y again";
+  };
+#endif
+  auto set_input_mode = [&](bool kbd) {
+#ifdef __APPLE__
+    if (input_locked || use_keyboard == kbd) return;
+    use_keyboard = kbd;
+    lview::SetKeyboardHints(use_keyboard);
+    menu::SetKeyboardHints(use_keyboard);
+    refresh_steam();
+    if (steam_confirm_until && SDL_GetTicksNS() <= steam_confirm_until &&
+        message.rfind("Steam closes for a moment to add it - press ", 0) == 0)
+      message = steam_confirm_msg();
+    for (Game& g : games) {
+      if (g.kind == Kind::Unsupported && !g.help.empty()) {
+        g.help.back() = use_keyboard ? "Hide unavailable games in Settings (Esc > Launcher)."
+                                     : "Hide unavailable games in Settings (Back > Launcher).";
+      }
+    }
+    lview::SetEntries(ViewEntries(games));
+#else
+    (void)kbd;
+    (void)input_locked;
+#endif
+  };
   auto steam_button = [&] {
     message.clear();
     if (shortcut.config.empty()) { message = "Steam not found"; return; }
@@ -1396,7 +1451,7 @@ int main(int argc, char** argv) {
       const uint64_t now = SDL_GetTicksNS();
       if (now > steam_confirm_until) {
         steam_confirm_until = now + 6000000000ull;
-        message = "Steam closes for a moment to add it - press Y again";
+        message = steam_confirm_msg();
         return;
       }
       steam_confirm_until = 0;
@@ -1590,6 +1645,7 @@ int main(int argc, char** argv) {
   };
   auto open_menu = [&] {
     look_at_disc();
+    menu::SetKeyboardHints(use_keyboard);
     menu::Open(menu_test == 2);
   };
   auto ask_from_menu = [&](Ask a) {
@@ -1793,9 +1849,22 @@ int main(int argc, char** argv) {
       if (e.type == SDL_EVENT_QUIT) running = false;
       else if (handle_window_focus(e)) {}
       else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
+      else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+        if (SDL_Gamepad* g = SDL_GetGamepadFromID(e.gdevice.which)) SDL_CloseGamepad(g);
+#ifdef __APPLE__
+        if (!HasGamepad()) set_input_mode(true);
+#endif
+      }
       else if (live && fullscreen_util::IsFullscreenToggleKey(e)) toggle_fullscreen();
       else if (menu::IsOpen()) {   // the menu reads the held state itself (below)
-      } else if (more_open) {   // the MORE LLAMASOFT list: up / down, A opens the page, B / Back / Esc closes
+      } else {
+        if (live) {
+          if (e.type == SDL_EVENT_KEY_DOWN) set_input_mode(true);
+          else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+                   (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && std::abs(e.gaxis.value) > 16000))
+            set_input_mode(false);
+        }
+        if (more_open) {   // the MORE LLAMASOFT list: up / down, A opens the page, B / Back / Esc closes
         if (live && launcher_util::IsPlainKeyDown(e)) {
           switch (e.key.scancode) {
             case SDL_SCANCODE_UP: more_move(-1); break;
@@ -1858,11 +1927,14 @@ int main(int argc, char** argv) {
         if (v < -0.5f && stick_x >= -0.5f) move(-1);
         stick_x = v;
       }
+      }
     }
 
     if (menu::IsOpen()) {
       const menu::Nav nav = pad_ours ? menu::ReadNav(FirstPad(), focused ? SDL_GetKeyboardState(nullptr) : nullptr)
                                      : menu::Nav{};
+      if (input_locked) menu::SetKeyboardHints(use_keyboard);
+      else set_input_mode(menu::KeyboardHints());
       const int action = menu::Update(nav, SDL_GetTicksNS());
       switch (action) {
         case menu::kQuit: running = false; break;
@@ -1960,18 +2032,27 @@ int main(int argc, char** argv) {
     if (more_open) lview::DrawMore(ren, more_sel, shot.empty() ? dt : 1.0 / 60, more_msg);
     if (ask != Ask::None) {
       char mb[96];
+      const bool kbd =
+#ifdef __APPLE__
+          use_keyboard;
+#else
+          false;
+#endif
       if (ask == Ask::Compress) {
         std::snprintf(mb, sizeof mb, "%.0f MB -> ABOUT %.0f MB", iso_mb, iso_mb * 0.263);
         lview::DrawPrompt(ren, ask_game, "COMPRESS THE TEMPEST 3000 DISC?",
                           {mb, "THE MUSIC BECOMES OGG VORBIS (ABOUT 260 KBPS).",
                            "THE GAME ITSELF IS UNCHANGED. IT TAKES A MINUTE OR TWO."},
-                          ask_start ? "A  COMPRESS          B  NO - DON'T ASK AGAIN" : "A  COMPRESS          B  NOT NOW");
+                          kbd ? (ask_start ? "ENTER  COMPRESS          ESC  NO - DON'T ASK AGAIN"
+                                           : "ENTER  COMPRESS          ESC  NOT NOW")
+                              : (ask_start ? "A  COMPRESS          B  NO - DON'T ASK AGAIN"
+                                           : "A  COMPRESS          B  NOT NOW"));
       } else if (ask == Ask::Compressing && job) {
         const int ph = job->phase, done = job->tracks_done;
         std::snprintf(mb, sizeof mb, "MUSIC TRACK %d OF %d", std::min(done + 1, int(job->tracks)), int(job->tracks));
         const std::string what = ph == 0 ? mb : ph == 1 ? "WRITING THE NEW DISC..." : "CHECKING IT...";
         const float prog = 0.9f * done / float(job->tracks) + (ph >= 1 ? 0.05f : 0.f) + (ph >= 2 ? 0.05f : 0.f);
-        lview::DrawPrompt(ren, ask_game, "COMPRESSING TEMPEST 3000...", {what}, "B  CANCEL", prog);
+        lview::DrawPrompt(ren, ask_game, "COMPRESSING TEMPEST 3000...", {what}, kbd ? "ESC  CANCEL" : "B  CANCEL", prog);
       } else if (ask == Ask::Delete) {
         std::snprintf(mb, sizeof mb, "DELETING IT FREES %.0f MB.", iso_mb);
         const std::string frees = iso_links > 1
@@ -1979,7 +2060,10 @@ int main(int argc, char** argv) {
             : std::string(mb);
         lview::DrawPrompt(ren, ask_game, "DELETE THE ORIGINAL DISC IMAGE?",
                           {disc.iso.filename().string(), "THE COMPRESSED DISC IS PLAYED EITHER WAY.", frees},
-                          ask_start ? "A  DELETE          B  KEEP IT - DON'T ASK AGAIN" : "A  DELETE          B  KEEP IT");
+                          kbd ? (ask_start ? "ENTER  DELETE          ESC  KEEP IT - DON'T ASK AGAIN"
+                                           : "ENTER  DELETE          ESC  KEEP IT")
+                              : (ask_start ? "A  DELETE          B  KEEP IT - DON'T ASK AGAIN"
+                                           : "A  DELETE          B  KEEP IT"));
       }
     }
     {

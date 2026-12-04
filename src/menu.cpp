@@ -35,6 +35,8 @@ int g_reset_done = -1;                // the ResetAll item just used ("Done" unt
 std::string g_toast;
 uint64_t g_toast_until = 0;
 std::function<std::string()> g_slot_info;
+bool g_keyboard_hints = false;
+bool g_hints_seeded = false;
 // The open text entry (Text items): the item (-1 = none), its text and the cursor (0..size; at size = a new one).
 int g_edit = -1;
 std::string g_edit_text;
@@ -95,7 +97,8 @@ std::string ValueText(const Item& i) {
   if (i.slot_info && g_slot_info) return g_slot_info();
   if (i.kind == Kind::ResetAll) {
     const int k = int(&i - g_items.data());
-    return k == g_reset_armed ? "A again to confirm" : k == g_reset_done ? "Done" : "";
+    return k == g_reset_armed ? (KeyboardHints() ? "Enter again to confirm" : "A again to confirm")
+                              : k == g_reset_done ? "Done" : "";
   }
   return "";
 }
@@ -272,6 +275,7 @@ void SetPage(const std::string& title, Page page) {
 
 Nav ReadNav(SDL_Gamepad* pad, const bool* keys) {
   Nav n;
+  bool pad_active = false;
   if (pad) {
     auto btn = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
     int lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), ly = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
@@ -283,19 +287,45 @@ Nav ReadNav(SDL_Gamepad* pad, const bool* keys) {
     n.back = btn(SDL_GAMEPAD_BUTTON_EAST) || btn(SDL_GAMEPAD_BUTTON_BACK);
     n.cancel = btn(SDL_GAMEPAD_BUTTON_BACK);
     n.reset = btn(SDL_GAMEPAD_BUTTON_NORTH);
+    pad_active = n.up || n.down || n.left || n.right || n.ok || n.back || n.cancel || n.reset;
   }
+  bool key_active = false;
   if (keys) {
-    n.up |= keys[SDL_SCANCODE_UP];
-    n.down |= keys[SDL_SCANCODE_DOWN];
-    n.left |= keys[SDL_SCANCODE_LEFT];
-    n.right |= keys[SDL_SCANCODE_RIGHT];
-    // (while a text entry is open, Z / Backspace / Delete are typing: HandleEvent)
+    // (while a text entry is open, Z / Backspace / Delete / R are typing: HandleEvent)
     const bool typing = g_edit >= 0;
-    n.ok |= keys[SDL_SCANCODE_RETURN] || (!typing && keys[SDL_SCANCODE_Z]);
-    n.back |= keys[SDL_SCANCODE_ESCAPE] || (!typing && keys[SDL_SCANCODE_BACKSPACE]);
-    n.cancel |= keys[SDL_SCANCODE_ESCAPE];
-    n.reset |= !typing && keys[SDL_SCANCODE_DELETE];
+    const bool kup = keys[SDL_SCANCODE_UP];
+    const bool kdown = keys[SDL_SCANCODE_DOWN];
+    const bool kleft = keys[SDL_SCANCODE_LEFT];
+    const bool kright = keys[SDL_SCANCODE_RIGHT];
+    const bool kok = keys[SDL_SCANCODE_RETURN] || (!typing && keys[SDL_SCANCODE_Z]);
+    const bool kback = keys[SDL_SCANCODE_ESCAPE] || (!typing && keys[SDL_SCANCODE_BACKSPACE]);
+    const bool kcancel = keys[SDL_SCANCODE_ESCAPE];
+#ifdef __APPLE__
+    const bool kreset = !typing && (keys[SDL_SCANCODE_DELETE] || keys[SDL_SCANCODE_R]);
+#else
+    const bool kreset = !typing && keys[SDL_SCANCODE_DELETE];
+#endif
+    n.up |= kup;
+    n.down |= kdown;
+    n.left |= kleft;
+    n.right |= kright;
+    n.ok |= kok;
+    n.back |= kback;
+    n.cancel |= kcancel;
+    n.reset |= kreset;
+    key_active = kup || kdown || kleft || kright || kok || kback || kcancel || kreset;
   }
+#ifdef __APPLE__
+  if (!g_hints_seeded) {
+    g_keyboard_hints = (pad == nullptr);
+    g_hints_seeded = true;
+  }
+  if (pad_active) g_keyboard_hints = false;
+  else if (key_active) g_keyboard_hints = true;
+#else
+  (void)pad_active;
+  (void)key_active;
+#endif
   return n;
 }
 
@@ -342,6 +372,12 @@ void Close() {
 }
 
 bool HandleEvent(const SDL_Event& e) {
+#ifdef __APPLE__
+  if (e.type == SDL_EVENT_TEXT_INPUT || e.type == SDL_EVENT_KEY_DOWN) {
+    g_keyboard_hints = true;
+    g_hints_seeded = true;
+  }
+#endif
   if (g_edit < 0) return false;
   const size_t max = size_t(g_items[size_t(g_edit)].hi);
   if (e.type == SDL_EVENT_TEXT_INPUT && e.text.text) {
@@ -361,6 +397,21 @@ bool HandleEvent(const SDL_Event& e) {
   return false;
 }
 void SetSlotInfo(std::function<std::string()> f) { g_slot_info = std::move(f); }
+void SetKeyboardHints(bool on) {
+  g_keyboard_hints = on;
+  g_hints_seeded = true;
+}
+bool KeyboardHints() {
+#ifdef __APPLE__
+  if (const char* e = std::getenv("MENU_INPUT")) {
+    if (std::string(e) == "keyboard") return true;
+    if (std::string(e) == "gamepad") return false;
+  }
+  return g_keyboard_hints;
+#else
+  return false;
+#endif
+}
 
 namespace {
 // Repeat for held directions: the direction to act on this frame (-2 up, 2 down, -1 left, 1 right; 0 = none).
@@ -579,22 +630,45 @@ void Draw(SDL_Renderer* ren, int w, int h) {
   // Help at the bottom (wrapped), under its own faint rule.
   const Kind sel_kind = items[g_sel].kind;
   const Item& sel_item = items[g_sel];
-  const std::string help = g_edit >= 0
-      ? "Up / Down change the letter, Left / Right move, Y deletes - or type. A / Enter saves, B / Esc cancels."
-      : sel_kind == Kind::Text
-      ? "A: change it (pad or keyboard). B / Back closes."
-      : g_capture != 0
-      ? "Press the button to bind (Back cancels). A bound button pressed again is removed."
-      : sel_kind == Kind::Bind
-      ? "A, then press a button to bind it to this (pressing a bound one again removes it). B / Back closes."
-      : sel_kind == Kind::ResetAll
-      ? "A, then A again: every setting on this page back to its default (buttons have their own reset). "
-        "B / Back closes."
-      : Resettable(sel_item)
-      ? (IsDefault(sel_item) ? "Left / Right change. This is the default (" + DefaultName(sel_item) + ")."
-                             : "Left / Right change. Y / Delete: back to the default (" + DefaultName(sel_item) +
-                                   "). * = changed.") + " B / Back closes."
-      : "Up / Down choose. Left / Right change, or fold / open a section. A selects. B / Back closes.";
+  const bool kbd = KeyboardHints();
+  const std::string help = kbd
+      ? (g_edit >= 0
+             ? "Type to edit (Delete / Fn+Delete erases), Left / Right move. Enter saves, Esc cancels."
+             : sel_kind == Kind::Text
+             ? "Enter: change it. Esc closes."
+             : g_capture != 0
+             ? "Press the button to bind (Esc cancels). A bound button pressed again is removed."
+             : sel_kind == Kind::Bind
+             ? "Enter, then press a button to bind it to this (pressing a bound one again removes it). Esc closes."
+             : sel_kind == Kind::ResetAll
+             ? "Enter, then Enter again: every setting on this page back to its default (buttons have their own reset). "
+               "Esc closes."
+             : Resettable(sel_item)
+             ? (IsDefault(sel_item) ? "Left / Right change. This is the default (" + DefaultName(sel_item) + ")."
+                                    : "Left / Right change. R / Fn+Delete: back to the default (" + DefaultName(sel_item) +
+                                          "). * = changed.") + " Esc closes."
+             : "Up / Down choose. Left / Right change, or fold / open a section. Enter selects. Esc closes.")
+      : (g_edit >= 0
+             ? "Up / Down change the letter, Left / Right move, Y deletes - or type. A / Enter saves, B / Esc cancels."
+             : sel_kind == Kind::Text
+             ? "A: change it (pad or keyboard). B / Back closes."
+             : g_capture != 0
+             ? "Press the button to bind (Back cancels). A bound button pressed again is removed."
+             : sel_kind == Kind::Bind
+             ? "A, then press a button to bind it to this (pressing a bound one again removes it). B / Back closes."
+             : sel_kind == Kind::ResetAll
+             ? "A, then A again: every setting on this page back to its default (buttons have their own reset). "
+               "B / Back closes."
+             : Resettable(sel_item)
+             ? (IsDefault(sel_item) ? "Left / Right change. This is the default (" + DefaultName(sel_item) + ")."
+#ifdef __APPLE__
+                                    : "Left / Right change. Y: back to the default (" + DefaultName(sel_item) +
+                                          "). * = changed.") + " B / Back closes."
+#else
+                                    : "Left / Right change. Y / Delete: back to the default (" + DefaultName(sel_item) +
+                                          "). * = changed.") + " B / Back closes."
+#endif
+             : "Up / Down choose. Left / Right change, or fold / open a section. A selects. B / Back closes.");
   auto help_lines = Wrap(help, cols);
   const float help_top = h - pad - float(help_lines.size()) * lh + 2 * u;
   for (size_t k = 0; k < help_lines.size(); ++k)
