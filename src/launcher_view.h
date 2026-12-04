@@ -49,6 +49,8 @@ void SetMotion(float k);
 
 // An extra button in the hint row (e.g. "Y  ADD TO STEAM"); empty = none.
 void SetExtraHint(const std::string& hint);
+// Active input-hint mode (macOS): true = keyboard legends, false = gamepad legends.
+void SetKeyboardHints(bool on);
 
 // A question over the picker (after Draw): the screen dimmed, a panel in entry i's colour with a title, lines, an
 // optional progress bar (progress < 0: none) and the buttons ("A  COMPRESS     B  NO").

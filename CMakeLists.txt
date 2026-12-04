@@ -182,6 +182,13 @@ if(BUILD_TESTING)
   if(APPLE)
     add_test(NAME macos_package_signing COMMAND bash "${CMAKE_SOURCE_DIR}/tests/test_package_macos_signing.sh")
   endif()
+
+  add_executable(menu_input_test tests/menu_input_test.cpp src/menu.cpp src/controls.cpp src/pixfont.cpp
+                 src/settings.cpp src/atomic_file.cpp)
+  target_include_directories(menu_input_test PRIVATE src)
+  target_compile_definitions(menu_input_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(menu_input_test PRIVATE SDL3::SDL3-static)
+  add_test(NAME menu_input COMMAND menu_input_test)
 endif()
 
 # TxK (PS Vita): Vita3K libretro core loaded at run time (tools/build_vita3k.sh on macOS ->

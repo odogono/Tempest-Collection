@@ -90,6 +90,9 @@ bool HandleEvent(const SDL_Event& e);
 void Draw(SDL_Renderer* ren, int out_w, int out_h);
 // Text shown next to the slot_info items for the current slot ("empty", "8 Nov 22:14").
 void SetSlotInfo(std::function<std::string()> f);
+// Active input-hint mode (macOS): true = keyboard legends, false = gamepad legends.
+void SetKeyboardHints(bool on);
+bool KeyboardHints();
 
 // A short message drawn over the game for a moment (e.g. "Camera: fixed").
 void Toast(const std::string& text, uint64_t now_ns);

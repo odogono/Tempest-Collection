@@ -526,6 +526,8 @@ void SetEntries(const std::vector<Entry>& entries) {
 }
 
 void SetExtraHint(const std::string& hint) { g_extra_hint = hint; }
+bool g_keyboard_hints = false;
+void SetKeyboardHints(bool on) { g_keyboard_hints = on; }
 void SetMotion(float k) { g_motion = std::clamp(k, 0.f, 1.f); }
 
 void StartWarp(int i) {
@@ -665,12 +667,24 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
     Fill(w / 2 + (i - (n - 1) / 2.f) * u * 7 - s / 2, h * 0.085f - s / 2, s, s,
          i == sel ? StyleOf(g_entries[i].id).accent : Col{1, 1, 1}, i == sel ? 1.f : 0.25f);
   }
-  std::string hints = e.variant.empty() ? "< >  CHOOSE     A  " + e.action
-                                         : "< >  CHOOSE     ^ v  FLAVOUR     A  " + e.action;
-  if (!g_extra_hint.empty()) hints += "     " + g_extra_hint;
-  hints += "     BACK  SETTINGS     B  QUIT";
+  std::string hints;
+#ifdef __APPLE__
+  if (g_keyboard_hints) {
+    hints = e.variant.empty() ? "< >  CHOOSE     ENTER  " + e.action
+                              : "< >  CHOOSE     ^ v  FLAVOUR     ENTER  " + e.action;
+    if (!g_extra_hint.empty()) hints += "     " + g_extra_hint;
+    hints += "     ESC  SETTINGS     CMD+Q  QUIT";
+  } else
+#endif
+  {
+    hints = e.variant.empty() ? "< >  CHOOSE     A  " + e.action
+                              : "< >  CHOOSE     ^ v  FLAVOUR     A  " + e.action;
+    if (!g_extra_hint.empty()) hints += "     " + g_extra_hint;
+    hints += "     BACK  SETTINGS     B  QUIT";
+  }
+  const float hint_u = std::min(u * 0.8f, w * 0.94f / std::max(1.f, float(hints.size()) * 6.f));
   Text(hints,
-       w / 2, h - h * 0.04f, u * 0.8f, {120 / 255.f, 200 / 255.f, 1}, 0.8f);
+       w / 2, h - h * 0.04f, hint_u, {120 / 255.f, 200 / 255.f, 1}, 0.8f);
 
   // the start warp: beams rushing out of the panel, then white
   if (g_warp >= 0) {
@@ -785,11 +799,23 @@ void DrawMore(SDL_Renderer* ren, int sel, double dt_in, const std::string& messa
     ty += tu * 7 + u * 6;
     Text(m.line, tx, ty, FitUnit(m.line, u * 0.85f, tw), dim, on ? 1.f : 0.7f, -1, 0.3f);
     ty += u * 0.85f * 7 + u * 6;
-    if (on) Text("A  " + m.open, tx, ty, FitUnit("A  " + m.open, u * 0.85f, tw), {120 / 255.f, 200 / 255.f, 1}, 1, -1, 0.5f);
+    const std::string open_prefix =
+#ifdef __APPLE__
+        g_keyboard_hints ? "ENTER  " :
+#endif
+        "A  ";
+    if (on)
+      Text(open_prefix + m.open, tx, ty, FitUnit(open_prefix + m.open, u * 0.85f, tw), {120 / 255.f, 200 / 255.f, 1}, 1,
+           -1, 0.5f);
   }
   SDL_SetRenderClipRect(ren, nullptr);
   if (!message.empty()) Text(message, w / 2, h - h * 0.075f, FitUnit(message, u * 0.8f, w * 0.94f), {1, 1, 0.3f}, 1);
-  Text("^ v  CHOOSE     A  OPEN THE PAGE     B  BACK", w / 2, h - h * 0.04f, u * 0.8f, {120 / 255.f, 200 / 255.f, 1}, 0.8f);
+  const std::string more_hints =
+#ifdef __APPLE__
+      g_keyboard_hints ? "^ v  CHOOSE     ENTER  OPEN THE PAGE     ESC  BACK" :
+#endif
+      "^ v  CHOOSE     A  OPEN THE PAGE     B  BACK";
+  Text(more_hints, w / 2, h - h * 0.04f, FitUnit(more_hints, u * 0.8f, w * 0.94f), {120 / 255.f, 200 / 255.f, 1}, 0.8f);
 }
 
 void DrawStarting(SDL_Renderer* ren, int i, const std::string& text) {
