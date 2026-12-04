@@ -19,6 +19,7 @@
 #include "t3k_runtime/game/TempestControllerCalibration.h"
 #include "t3k_runtime/game/TempestRotaryCalibration.h"
 #include "t3k_runtime/native_collection_config.h"
+#include "fullscreen_util.h"
 #include "path_util.h"
 #include "pixfont.h"
 #include <cstdio>
@@ -284,6 +285,7 @@ int run(const char* image,const std::string& scenario){bool check=!scenario.empt
 }
 int main(int argc,char** argv){
     std::setvbuf(stdout,nullptr,_IONBF,0);
+    fullscreen_util::ConfigureMacFullscreenHints();
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMEPAD)){std::fprintf(stderr,"SDL: %s\n",SDL_GetError());return 1;}
     const path_util::AppPaths app_paths=path_util::ResolveCurrentAppPaths(SDL_GetBasePath());
     collection.userdata=app_paths.userdata_dir;

@@ -18,6 +18,7 @@
 #include "../settings.h"
 #include "../t3k_scores.h"
 #include "../crt.h"
+#include "../fullscreen_util.h"
 #include "../pixfont.h"
 #include <filesystem>
 namespace tempest_native {
@@ -369,7 +370,8 @@ private:
         for(;;){
             SDL_Event event;while(SDL_PollEvent(&event)){
                 pads::HandleEvent(event);
-                if(event.type==SDL_EVENT_KEY_DOWN&&!event.key.repeat){if(event.key.scancode==SDL_SCANCODE_F11)toggle_fullscreen();if(event.key.scancode==SDL_SCANCODE_F5)settings::Reload();
+                if(fullscreen_util::IsFullscreenToggleKey(event))toggle_fullscreen();
+                if(event.type==SDL_EVENT_KEY_DOWN&&!event.key.repeat){if(event.key.scancode==SDL_SCANCODE_F5)settings::Reload();
                     if(event.key.scancode==SDL_SCANCODE_F4)settings::Save("show_rates",settings::Num("show_rates",0)==0?"1":"0");
                     if(event.key.scancode==SDL_SCANCODE_F7)settings::Save("native_view",settings::Num("native_view",1)==0?"1":"0");}
                 if(event.type==SDL_EVENT_QUIT)quit_=true;
@@ -388,7 +390,7 @@ private:
                 while(menu::IsOpen()&&!quit_){
                     while(SDL_PollEvent(&event)){pads::HandleEvent(event);if(event.type==SDL_EVENT_QUIT)quit_=true;
                         if(event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN&&event.gbutton.button==SDL_GAMEPAD_BUTTON_GUIDE)menu::Close();
-                        if(event.type==SDL_EVENT_KEY_DOWN&&!event.key.repeat&&event.key.scancode==SDL_SCANCODE_F11)toggle_fullscreen();
+                        if(fullscreen_util::IsFullscreenToggleKey(event))toggle_fullscreen();
                     }pad_=pads::Current();
                     auto nav=menu::ReadNav(pad_,SDL_GetKeyboardState(nullptr));
                     if(waitRelease){bool held=nav.up||nav.down||nav.left||nav.right||nav.ok||nav.back||nav.cancel||nav.reset||controls::Held(pad_)!=0;nav={};waitRelease=held;}

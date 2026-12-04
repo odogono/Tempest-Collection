@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "controls.h"
+#include "fullscreen_util.h"
 #include "pads.h"
 #include "crt.h"
 #include "lr_host.h"
@@ -263,6 +264,7 @@ int main(int argc, char** argv) {
   for (auto* v : {&shots, &savestates, &loadstates, &frameshots})
     for (auto& s : *v) s.path = fs::absolute(s.path).string();
 
+  fullscreen_util::ConfigureMacFullscreenHints();
   if (!SDL_Init(SDL_INIT_VIDEO | (headless ? 0 : SDL_INIT_AUDIO | SDL_INIT_GAMEPAD))) {
     std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
@@ -448,14 +450,7 @@ int main(int argc, char** argv) {
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_EVENT_QUIT) running = false;
       else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !menu::IsOpen()) menu::Open();
-      else if (e.type == SDL_EVENT_KEY_DOWN &&
-               (e.key.scancode == SDL_SCANCODE_F11
-#ifdef __APPLE__
-                || (e.key.scancode == SDL_SCANCODE_F &&
-                    (e.key.mod & SDL_KMOD_GUI) && (e.key.mod & SDL_KMOD_CTRL) &&
-                    !(e.key.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT)))
-#endif
-               ))
+      else if (fullscreen_util::IsFullscreenToggleKey(e))
         set_fullscreen(!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
       else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) { win_focused = true; SDL_HideCursor(); }
       else if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) { win_focused = false; SDL_ShowCursor(); }
