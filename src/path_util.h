@@ -218,6 +218,30 @@ inline AppPaths ResolveCurrentAppPaths(const char* sdl_base_path, const std::str
   return ResolveAppPaths(CurrentExecutablePath(), base, ec ? std::filesystem::path{} : cwd, home_override);
 }
 
+// Active target game folder for user file placement / file-manager reveal:
+// for bundled macOS .app runs, prefer an already-existing portable <parent-of-.app>/game directory;
+// otherwise return app.default_game_dir (Application Support/.../game when bundled, <base>/game otherwise).
+inline std::filesystem::path ActiveGameDir(const AppPaths& app) {
+  if (app.is_bundle && !app.bundle_root.empty()) {
+    const std::filesystem::path portable = CleanDir(app.bundle_root.parent_path()) / "game";
+    std::error_code ec;
+    if (std::filesystem::is_directory(portable, ec) && !ec) return portable;
+  }
+  return app.default_game_dir;
+}
+
+// Active target Vita Firmware folder for user file placement / file-manager reveal:
+// for bundled macOS .app runs, prefer an already-existing portable <parent-of-.app>/vita_firmware directory;
+// otherwise return app.default_firmware_dir.
+inline std::filesystem::path ActiveFirmwareDir(const AppPaths& app) {
+  if (app.is_bundle && !app.bundle_root.empty()) {
+    const std::filesystem::path portable = CleanDir(app.bundle_root.parent_path()) / "vita_firmware";
+    std::error_code ec;
+    if (std::filesystem::is_directory(portable, ec) && !ec) return portable;
+  }
+  return app.default_firmware_dir;
+}
+
 inline std::string SharedLibraryName(const std::string& stem) {
 #if defined(__APPLE__)
   return stem + ".dylib";

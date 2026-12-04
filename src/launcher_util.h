@@ -1,9 +1,11 @@
-// launcher_util.h - testable launcher keyboard modifier guards and macOS Steam shutdown dispatch.
+// launcher_util.h - testable launcher keyboard modifier guards, folder-reveal helpers, focus-rescan guards,
+// and macOS Steam shutdown dispatch.
 #pragma once
 
 #include <SDL3/SDL.h>
 
 #include <filesystem>
+#include <string>
 #include <system_error>
 #include <vector>
 
@@ -12,6 +14,110 @@
 #endif
 
 namespace launcher_util {
+
+// Target folder kind for Settings / missing-file picker reveal actions.
+enum class RevealKind { None, GameFolder, FirmwareFolder };
+
+struct RevealTarget {
+  RevealKind kind = RevealKind::None;
+  std::filesystem::path dir;
+  bool operator==(const RevealTarget& o) const = default;
+};
+
+// Bottom hint label ("A  <action>") when a missing-file picker entry offers direct folder reveal.
+inline const char* RevealActionHint(RevealKind kind) {
+  switch (kind) {
+    case RevealKind::GameFolder: return "OPEN GAME FOLDER";
+    case RevealKind::FirmwareFolder: return "OPEN FIRMWARE FOLDER";
+    case RevealKind::None:
+    default: return "";
+  }
+}
+
+inline const char* OpenFolderMenuLabel(RevealKind kind) {
+#ifdef __APPLE__
+  return kind == RevealKind::FirmwareFolder ? "Open Vita firmware folder in Finder" : "Open game folder in Finder";
+#else
+  return kind == RevealKind::FirmwareFolder ? "Open Vita firmware folder" : "Open game folder";
+#endif
+}
+
+inline std::string OpeningFolderMessage(RevealKind kind) {
+#ifdef __APPLE__
+  return kind == RevealKind::FirmwareFolder ? "Opening Vita firmware folder in Finder..."
+                                            : "Opening game folder in Finder...";
+#else
+  return kind == RevealKind::FirmwareFolder ? "Opening Vita firmware folder..." : "Opening game folder...";
+#endif
+}
+
+inline std::string OpenFolderErrorMessage(RevealKind kind, const std::string& reason) {
+  const std::string base =
+      kind == RevealKind::FirmwareFolder ? "Could not open Vita firmware folder" : "Could not open game folder";
+  return reason.empty() ? base : (base + ": " + reason);
+}
+
+// Picks which folder A/Enter reveals for a missing TxK entry:
+// - PSN Package missing its licence -> the package's parent folder (licence sits beside the .pkg)
+// - Vitamin dump -> the dump's parent folder (fallback: active_game_dir)
+// - Missing game (with or without Vita Firmware) -> active_game_dir (guided step 1)
+// - Missing Vita Firmware only -> active_firmware_dir (guided step 2)
+inline RevealTarget ResolveTxkRevealTarget(bool has_game, bool has_firmware,
+                                           const std::filesystem::path& pkg_missing_licence_dir,
+                                           const std::filesystem::path& vitamin_dump_parent_dir,
+                                           const std::filesystem::path& active_game_dir,
+                                           const std::filesystem::path& active_firmware_dir) {
+  if (!pkg_missing_licence_dir.empty()) return {RevealKind::GameFolder, pkg_missing_licence_dir};
+  if (!has_game && !vitamin_dump_parent_dir.empty()) return {RevealKind::GameFolder, vitamin_dump_parent_dir};
+  if (!has_game) return {RevealKind::GameFolder, active_game_dir};
+  if (!has_firmware) return {RevealKind::FirmwareFolder, active_firmware_dir};
+  return {};
+}
+
+// Ensures `dir` exists as a directory and passes it to `open_dir(dir, error)`.
+template <class OpenDirFn>
+bool EnsureAndOpenDirectory(const std::filesystem::path& dir, OpenDirFn&& open_dir, std::string* error = nullptr) {
+  if (dir.empty()) {
+    if (error) *error = "folder path is empty";
+    return false;
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_directory(dir, ec)) {
+    ec.clear();
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+      if (error) *error = ec.message();
+      return false;
+    }
+    if (!std::filesystem::is_directory(dir, ec) || ec) {
+      if (error) *error = ec ? ec.message() : "path is not a directory";
+      return false;
+    }
+  }
+  return open_dir(dir, error);
+}
+
+// Returns true when an SDL_EVENT_WINDOW_FOCUS_GAINED in the main loop should rescan game/firmware folders.
+// Skipped while a child game process, a Tempest 3000 compression prompt/job, or a launch warp is active;
+// allowed while browsing the picker, Settings menu, or MORE LLAMASOFT list.
+inline bool ShouldRescanOnFocusGain(bool child_active, bool t3k_prompt_or_job_active, bool launch_warp_active) {
+  return !child_active && !t3k_prompt_or_job_active && !launch_warp_active;
+}
+
+// Snapshot of each game's readiness/reveal state for detecting changes across a focus-gain reload_games().
+struct GameStatusSnapshot {
+  std::string id;
+  std::string status;
+  bool store = false;
+  RevealKind reveal_kind = RevealKind::None;
+  std::filesystem::path reveal_dir;
+  bool operator==(const GameStatusSnapshot& o) const = default;
+};
+
+inline bool GameStatusesChanged(const std::vector<GameStatusSnapshot>& before,
+                                const std::vector<GameStatusSnapshot>& after) {
+  return before != after;
+}
 
 // Returns true when any command/control/alt modifier is held (ignoring Shift, CapsLock, NumLock, etc.).
 inline bool HasCommandModifier(SDL_Keymod mod) {

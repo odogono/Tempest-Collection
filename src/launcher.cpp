@@ -26,6 +26,7 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #elif defined(__APPLE__)
 #include <libproc.h>
@@ -138,6 +139,7 @@ struct Game {
   std::string status;   // why it can't start (empty = ready); for Steam games also "setup needed" (it still starts)
   std::vector<std::string> help;   // what to do, shown under the list while this entry is selected
   bool store = false;   // a Steam game not installed: A opens its Steam store page
+  launcher_util::RevealTarget reveal;   // missing game/firmware files: A reveals this folder in the file manager
   fs::path exe;         // a Steam game from elsewhere (OwnCopy): the launcher runs this program itself
 };
 
@@ -604,14 +606,77 @@ T3kDisc FindT3kDisc(const path_util::AppPaths& app) {
   return {};
 }
 
+// Opens `dir` in the OS file manager (Finder on macOS, Explorer on Windows, xdg-open on Linux).
+#if !defined(_WIN32) && !defined(__APPLE__)
+bool OpenDirectoryInFileManager(const fs::path& dir, std::string* error, SDL_Process** pending_proc = nullptr) {
+#else
+bool OpenDirectoryInFileManager(const fs::path& dir, std::string* error) {
+#endif
+#ifdef _WIN32
+  const INT_PTR res = reinterpret_cast<INT_PTR>(
+      ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  if (res <= 32) {
+    if (error) *error = "ShellExecuteW failed (" + std::to_string(static_cast<long long>(res)) + ")";
+    return false;
+  }
+  return true;
+#elif defined(__APPLE__)
+  // Use `/usr/bin/open` rather than `SDL_OpenURL("file://...")`: SDL3's Cocoa URL opener hands the raw string to
+  // `CFURLCreateWithBytes`, which rejects unencoded spaces (like "Application Support") and special characters,
+  // whereas `/usr/bin/open` accepts native filesystem paths directly.
+  const std::string dir_s = PathUtf8(dir);
+  const char* args[] = {"/usr/bin/open", dir_s.c_str(), nullptr};
+  SDL_Process* p = SDL_CreateProcess(args, false);
+  if (!p) {
+    if (error) *error = SDL_GetError();
+    return false;
+  }
+  int code = 0;
+  const bool exited = SDL_WaitProcess(p, true, &code);
+  SDL_DestroyProcess(p);
+  if (!exited || code != 0) {
+    if (error) *error = "Finder could not open the folder";
+    return false;
+  }
+  return true;
+#else
+  const std::string dir_s = PathUtf8(dir);
+  const char* args[] = {"xdg-open", dir_s.c_str(), nullptr};
+  SDL_Process* p = SDL_CreateProcess(args, false);
+  if (!p) {
+    if (error) *error = SDL_GetError();
+    return false;
+  }
+  int code = 0;
+  if (SDL_WaitProcess(p, false, &code)) {
+    SDL_DestroyProcess(p);
+    if (code != 0) {
+      if (error) *error = "xdg-open exited with code " + std::to_string(code);
+      return false;
+    }
+    return true;
+  }
+  if (pending_proc) *pending_proc = p;
+  else SDL_DestroyProcess(p);
+  return true;
+#endif
+}
+
 // The game files each program needs (searched as the program itself searches: next to it and in game/, or on macOS
 // .app bundles in <parent-of-.app>/game and ~/Library/Application Support/TempestCollection/game). Empty when they are
 // there, else the launcher's help lines: what is missing and where it goes. The collection ships without them.
 std::vector<std::string> MissingGameFiles(const std::string& id, const path_util::AppPaths& app,
-                                          const fs::path& vita_system_dir, std::string* status) {
-  const fs::path& base = app.resources_dir;
-  const fs::path& game_dir = app.default_game_dir;
+                                          const fs::path& vita_system_dir, std::string* status,
+                                          launcher_util::RevealTarget* reveal = nullptr) {
+  if (reveal) *reveal = {};
+  const fs::path game_dir = path_util::ActiveGameDir(app);
+  const fs::path firmware_dir = path_util::ActiveFirmwareDir(app);
   const std::vector<fs::path>& dirs = app.game_dirs;
+#ifdef _WIN32
+  constexpr const char* kSep = "\\";
+#else
+  constexpr const char* kSep = "/";
+#endif
   auto any = [&](auto pred) {
     for (const fs::path& d : dirs) {
       std::error_code ec;
@@ -622,6 +687,7 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
   };
   if (id == "t81") {
     if (any([](const fs::directory_entry& e) { return Lower(e.path().filename().string()) == "tempest.zip"; })) return {};
+    if (reveal) *reveal = {launcher_util::RevealKind::GameFolder, game_dir};
     return {"Needs the MAME romset tempest.zip (MAME 0.289 or newer,",
             "merged or split) - put it in the game folder:", "    " + PathUtf8(game_dir)};
   }
@@ -633,11 +699,13 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
                  name.find("tempest") != std::string::npos;
         }))
       return {};
+    if (reveal) *reveal = {launcher_util::RevealKind::GameFolder, game_dir};
     return {"Needs the Tempest 2000 cartridge image (.jag or .j64,",
             "the name containing \"Tempest\") in the game folder:", "    " + PathUtf8(game_dir)};
   }
   if (id == "t3k") {
     if (!FindT3kDisc(app).iso.empty() || !FindT3kDisc(app).nuz.empty()) return {};
+    if (reveal) *reveal = {launcher_util::RevealKind::GameFolder, game_dir};
     return {"Needs the Tempest 3000 disc image (.iso or .mdf, the name", "containing \"Tempest\") in the game folder:",
             "    " + PathUtf8(game_dir), "(on its first start the launcher offers to compress it: 743 -> 196 MB)"};
   }
@@ -649,6 +717,7 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
     const std::string found = txk_persist::FindGame("", app, txk_cwd, game_env ? game_env : "");
     bool game = false;
     bool vitamin_found = false;
+    fs::path vitamin_parent;
     if (!found.empty()) {
       const fs::path cand = Utf8Path(found);
       if (vitapkg::LowerExt(cand) == ".pkg") {
@@ -659,6 +728,8 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
         } else {
           const std::string stem = cand.stem().string();
           if (status) *status = "licence needed";
+          if (reveal)
+            *reveal = launcher_util::ResolveTxkRevealTarget(false, true, cand.parent_path(), {}, game_dir, firmware_dir);
           return {"TxK's package (" + (known ? info.title_id : cand.filename().string()) +
                       ") needs its licence: the zRIF text in a file named",
                   "    " + (stem.size() > 40 ? stem.substr(0, 40) + "..." : stem) + ".zrif",
@@ -667,6 +738,7 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
         }
       } else if (txk_persist::IsTxkVitaminDump(cand)) {
         vitamin_found = true;
+        vitamin_parent = cand.parent_path();
       } else {
         game = true;
       }
@@ -677,6 +749,7 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
         for (auto& e : fs::directory_iterator(d, ec)) {
           if (e.is_directory(ec) && txk_persist::IsTxkVitaminDump(e.path())) {
             vitamin_found = true;
+            vitamin_parent = e.path().parent_path();
             break;
           }
         }
@@ -685,26 +758,36 @@ std::vector<std::string> MissingGameFiles(const std::string& id, const path_util
     }
     if (!game && vitamin_found) {
       if (status) *status = "unsupported game dump";
-      return {"A Vitamin dump (sce_module\\steroid.suprx): Vita3K can't run it.",
+      const launcher_util::RevealTarget target =
+          launcher_util::ResolveTxkRevealTarget(false, true, {}, vitamin_parent, game_dir, firmware_dir);
+      if (reveal) *reveal = target;
+      return {std::string("A Vitamin dump (sce_module") + kSep + "steroid.suprx): Vita3K can't run it.",
               "Make a NoNpDrm / FAGDec dump (or use the .pkg + zRIF key)",
-              "and put its folder (e.g. PCSB00494) in the game folder:", "    " + PathUtf8(game_dir)};
+              "and replace its folder (e.g. PCSB00494) in:", "    " + PathUtf8(target.dir)};
     }
     const char* fw_env = std::getenv("TXK_FIRMWARE");
     const bool firmware = txk_persist::HasVitaFirmware(vita_system_dir, app, fw_env ? fw_env : "");
+    if (reveal)
+      *reveal = launcher_util::ResolveTxkRevealTarget(game, firmware, {}, {}, game_dir, firmware_dir);
     std::vector<std::string> help;
-#ifdef _WIN32
-    constexpr const char* kSep = "\\";
-#else
-    constexpr const char* kSep = "/";
-#endif
-    if (!game)
-      help.push_back(std::string("Needs the TxK game folder (e.g. PCSB00494, with eboot.bin) or its .pkg in game") +
-                     kSep);
-    if (!firmware) {
-      help.push_back(std::string(game ? "Needs" : "and") + " the Vita firmware PSVUPDAT.PUP + font PSP2UPDAT.PUP");
-      help.push_back(std::string("(both free from Sony's site) in vita_firmware") + kSep);
+    if (!game && !firmware && game_dir.parent_path() != firmware_dir.parent_path()) {
+      help.push_back("Needs the TxK game folder (e.g. PCSB00494, with eboot.bin) or its .pkg in:");
+      help.push_back("    " + PathUtf8(game_dir));
+      help.push_back("and the Vita firmware PSVUPDAT.PUP + font PSP2UPDAT.PUP in:");
+      help.push_back("    " + PathUtf8(firmware_dir));
+    } else {
+      if (!game)
+        help.push_back(std::string("Needs the TxK game folder (e.g. PCSB00494, with eboot.bin) or its .pkg in game") +
+                       kSep);
+      if (!firmware) {
+        help.push_back(std::string(game ? "Needs" : "and") + " the Vita firmware PSVUPDAT.PUP + font PSP2UPDAT.PUP");
+        help.push_back(std::string("(both free from Sony's site) in vita_firmware") + kSep);
+      }
+      if (!help.empty()) {
+        const fs::path parent_dir = !game ? game_dir.parent_path() : firmware_dir.parent_path();
+        help.push_back("    in " + PathUtf8(parent_dir));
+      }
     }
-    if (!help.empty()) help.push_back("    in " + PathUtf8(app.is_bundle ? game_dir.parent_path() : base));
     return help;
   }
   return {};
@@ -752,7 +835,7 @@ std::vector<Game> MakeGames(const path_util::AppPaths& app, const std::string& u
     else if (x.kind == Kind::Program && !fs::exists(exe_dir / x.target)) x.status = std::string(x.target) + " not found";
     else if (x.kind == Kind::Program) {
       std::string status = "game files needed";
-      if (!(x.help = MissingGameFiles(x.id, app, vita_system_dir, &status)).empty()) x.status = status;
+      if (!(x.help = MissingGameFiles(x.id, app, vita_system_dir, &status, &x.reveal)).empty()) x.status = status;
     }
 #ifdef _WIN32
     else if (x.kind == Kind::Steam) {
@@ -965,6 +1048,8 @@ std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games) {
     e.help = g.help;
     e.ready = g.status.empty() || g.status == "setup needed" || g.store;
     if (g.kind == Kind::Promo) e.action = "SEE THE LIST";
+    else if (g.reveal.kind != launcher_util::RevealKind::None)
+      e.action = launcher_util::RevealActionHint(g.reveal.kind);
     if (g.kind == Kind::Steam && std::strcmp(g.target, kSteamAppSG) == 0 &&
         (g.status.empty() || g.status == "setup needed"))
       e.variant = settings::Str("sg_flavour", "acid") == "acid" ? "ACID" : "NUXX";
@@ -999,8 +1084,8 @@ bool HasGamepad() {
 #endif
 
 // The launcher menu's own actions (menu::Update returns them).
-enum LauncherAction : int { kCompressDisc = menu::kGameAction, kDeleteIso, kAskDiscAgain, kPickSG, kPickT4K,
-                            kSteamSG, kSteamT4K };
+enum LauncherAction : int { kCompressDisc = menu::kGameAction, kDeleteIso, kAskDiscAgain, kOpenGameDir,
+                            kOpenFirmwareDir, kPickSG, kPickT4K, kSteamSG, kSteamT4K };
 
 #ifdef _WIN32
 // The file dialog's answer (SDL calls back on its own thread): the chosen program, read by the main loop.
@@ -1184,6 +1269,10 @@ int main(int argc, char** argv) {
   std::string child_name;
   fs::path child_log_path;
   LogSnapshot child_log_before;
+#ifndef __APPLE__
+  SDL_Process* reveal_proc = nullptr;
+  launcher_util::RevealKind reveal_proc_kind = launcher_util::RevealKind::None;
+#endif
 #endif
   std::string starting;        // "Starting TxK..." shown underneath while the game loads
   uint64_t ignore_until = 0;   // input that arrives just after a game quits is not for us
@@ -1191,6 +1280,39 @@ int main(int argc, char** argv) {
   bool running = true;
   uint64_t last_frame = 0;
   int frames = 0;
+
+  auto snapshot_games = [&] {
+    std::vector<launcher_util::GameStatusSnapshot> out;
+    out.reserve(games.size());
+    for (const Game& g : games) out.push_back({g.id, g.status, g.store, g.reveal.kind, g.reveal.dir});
+    return out;
+  };
+  auto open_folder = [&](launcher_util::RevealKind kind, const fs::path& dir) {
+    message.clear();
+#if !defined(_WIN32) && !defined(__APPLE__)
+    if (reveal_proc) {
+      SDL_DestroyProcess(reveal_proc);
+      reveal_proc = nullptr;
+    }
+    reveal_proc_kind = kind;
+#endif
+    std::string err;
+    const bool ok = launcher_util::EnsureAndOpenDirectory(
+        dir,
+        [&](const fs::path& target, std::string* open_err) {
+          if (std::getenv("LAUNCHER_DRY_URL")) {
+            std::fprintf(stderr, "launcher: would open folder %s\n", PathUtf8(target).c_str());
+            return true;
+          }
+#if !defined(_WIN32) && !defined(__APPLE__)
+          return OpenDirectoryInFileManager(target, open_err, &reveal_proc);
+#else
+          return OpenDirectoryInFileManager(target, open_err);
+#endif
+        },
+        &err);
+    message = ok ? launcher_util::OpeningFolderMessage(kind) : launcher_util::OpenFolderErrorMessage(kind, err);
+  };
 
   // The screen under a starting game: its logo and "STARTING <title>..." on black.
   int starting_i = -1;
@@ -1210,6 +1332,10 @@ int main(int argc, char** argv) {
       } else {
         message = SDL_OpenURL(url.c_str()) ? "opening the Steam store page..." : "could not open Steam";
       }
+      return;
+    }
+    if (g.reveal.kind != launcher_util::RevealKind::None) {   // missing game / firmware files: open the target folder
+      open_folder(g.reveal.kind, g.reveal.dir);
       return;
     }
     if (!g.status.empty() && g.status != "setup needed") {   // (setup needed: it starts without the helper)
@@ -1613,6 +1739,9 @@ int main(int argc, char** argv) {
     p.Button("Fullscreen", menu::kToggleFullscreen);
     p.Choice("Background motion", "motion", {"full", "reduced", "still"}, {"Full", "Reduced", "Still"});
     p.Choice("Hide games that can't start here", "hide_missing", {"0", "1"}, {"Off", "On"});
+    p.Header("GAME FILES");
+    p.Button(launcher_util::OpenFolderMenuLabel(launcher_util::RevealKind::GameFolder), kOpenGameDir, true);
+    p.Button(launcher_util::OpenFolderMenuLabel(launcher_util::RevealKind::FirmwareFolder), kOpenFirmwareDir, true);
     p.Header("TEMPEST 3000 DISC");
     p.items.back().when = [&] { return disc_iso; };   // (nothing to do without the .iso)
     p.Button("Compress the disc now", kCompressDisc, true)->when = [&] { return disc_iso && !disc_nuz; };
@@ -1847,7 +1976,22 @@ int main(int argc, char** argv) {
     while (SDL_PollEvent(&e)) {
       const bool live = SDL_GetTicksNS() >= ignore_until && (e.type == SDL_EVENT_KEY_DOWN ? focused : pad_ours);
       if (e.type == SDL_EVENT_QUIT) running = false;
-      else if (handle_window_focus(e)) {}
+      else if (handle_window_focus(e)) {
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+          const bool child_active =
+#ifdef _WIN32
+              child != nullptr || steam_wait != nullptr || (deck_exe != nullptr && deck_seen);
+#else
+              child_proc != nullptr;
+#endif
+          if (launcher_util::ShouldRescanOnFocusGain(child_active, ask != Ask::None || job != nullptr, pending >= 0)) {
+            const auto before = snapshot_games();
+            reload_games();
+            look_at_disc();
+            if (launcher_util::GameStatusesChanged(before, snapshot_games())) message.clear();
+          }
+        }
+      }
       else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
       else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
         if (SDL_Gamepad* g = SDL_GetGamepadFromID(e.gdevice.which)) SDL_CloseGamepad(g);
@@ -1943,6 +2087,12 @@ int main(int argc, char** argv) {
           break;
         case kCompressDisc: ask_from_menu(Ask::Compress); break;
         case kDeleteIso: ask_from_menu(Ask::Delete); break;
+        case kOpenGameDir:
+          open_folder(launcher_util::RevealKind::GameFolder, path_util::ActiveGameDir(app));
+          break;
+        case kOpenFirmwareDir:
+          open_folder(launcher_util::RevealKind::FirmwareFolder, path_util::ActiveFirmwareDir(app));
+          break;
 #ifdef _WIN32
         case kPickSG:
         case kPickT4K: {
@@ -1982,6 +2132,19 @@ int main(int argc, char** argv) {
       if (!menu::IsOpen()) ignore_until = SDL_GetTicksNS() + 150000000ull;   // (the closing press is not for us)
     }
     apply_settings();
+#if !defined(_WIN32) && !defined(__APPLE__)
+    if (reveal_proc) {
+      int code = 0;
+      if (SDL_WaitProcess(reveal_proc, false, &code)) {
+        SDL_DestroyProcess(reveal_proc);
+        reveal_proc = nullptr;
+        if (code != 0) {
+          message = launcher_util::OpenFolderErrorMessage(
+              reveal_proc_kind, "xdg-open exited with code " + std::to_string(code));
+        }
+      }
+    }
+#endif
 #ifdef _WIN32
     {   // a program chosen in the file dialog
       std::string app, path;
@@ -2074,7 +2237,15 @@ int main(int argc, char** argv) {
     }
     ++frames;
     if (press_start && frames == 2) request_start(sel);
-    if (!menu_action.empty() && frames == 2) ask_from_menu(menu_action == "delete" ? Ask::Delete : Ask::Compress);
+    if (!menu_action.empty() && frames == 2) {
+      if (menu_action == "open-game-dir") {
+        open_folder(launcher_util::RevealKind::GameFolder, path_util::ActiveGameDir(app));
+      } else if (menu_action == "open-firmware-dir") {
+        open_folder(launcher_util::RevealKind::FirmwareFolder, path_util::ActiveFirmwareDir(app));
+      } else {
+        ask_from_menu(menu_action == "delete" ? Ask::Delete : Ask::Compress);
+      }
+    }
     if ((press_start || !menu_action.empty()) && (!answers_arg.empty() || !prompt_shots.empty()) && frames > 2) {
       if (ask != test_last) {
         test_last = ask;
@@ -2118,6 +2289,12 @@ int main(int argc, char** argv) {
     TerminateChildProcess(child_proc);
     child_proc = nullptr;
   }
+#ifndef __APPLE__
+  if (reveal_proc) {
+    SDL_DestroyProcess(reveal_proc);
+    reveal_proc = nullptr;
+  }
+#endif
 #endif
   lview::Shutdown();
   lsound::Shutdown();
