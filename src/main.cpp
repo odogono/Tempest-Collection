@@ -130,8 +130,8 @@ std::string FindRom(const std::string& given, const char* title_word, const path
 // Game buttons. Functions come from controls:: (owner's defaults: A fire, X / LT / RT jump, B / RB Superzapper,
 // Y Option, Start Pause, LB camera). The game's own meaning: Jaguar B = fire, A = jump, C = Superzapper; the core
 // maps RetroPad B -> Jag B, A -> Jag A, Y -> Jag C, SELECT -> Pause, START -> Option, X -> keypad 0.
-// Fixed: d-pad / left stick move, Back = settings menu. Keyboard: Z fire, X jump, C Superzapper, O Option,
-// P / Enter Pause, arrows move, Esc menu.
+// Fixed: d-pad / left stick move, Back = settings menu, Esc menu, the numpad = the Jaguar keypad. Keyboard: the keys
+// bound in the menu (controls:: - Z fire, X jump, C Superzapper, O Option, P / Enter Pause, V camera, arrows move).
 host::Input ReadPad(SDL_Gamepad* pad, uint32_t held, const bool* keys, t2k::Pad* tp) {
   *tp = {};
   host::Input in;
@@ -159,16 +159,11 @@ host::Input ReadPad(SDL_Gamepad* pad, uint32_t held, const bool* keys, t2k::Pad*
     set(host::DOWN, in.ly > 16000);
   }
   if (keys) {
-    set(host::UP, keys[SDL_SCANCODE_UP]);
-    set(host::DOWN, keys[SDL_SCANCODE_DOWN]);
-    set(host::LEFT, keys[SDL_SCANCODE_LEFT]);
-    set(host::RIGHT, keys[SDL_SCANCODE_RIGHT]);
-    if (keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_RIGHT]) tp->dpad_lr = true;
-    set(host::B, keys[SDL_SCANCODE_Z]);
-    set(host::A, keys[SDL_SCANCODE_X]);
-    set(host::Y, keys[SDL_SCANCODE_C]);
-    set(host::START, keys[SDL_SCANCODE_O]);
-    set(host::SELECT, keys[SDL_SCANCODE_P] || keys[SDL_SCANCODE_RETURN]);
+    set(host::UP, controls::DirHeld(controls::kUp));
+    set(host::DOWN, controls::DirHeld(controls::kDown));
+    set(host::LEFT, controls::DirHeld(controls::kLeft));
+    set(host::RIGHT, controls::DirHeld(controls::kRight));
+    if (controls::DirHeld(controls::kLeft) || controls::DirHeld(controls::kRight)) tp->dpad_lr = true;
     // The PC numpad is the Jaguar keypad (numpad / = #).
     static const SDL_Scancode kKp[12] = {SDL_SCANCODE_KP_0, SDL_SCANCODE_KP_1, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_3,
                                          SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_5, SDL_SCANCODE_KP_6, SDL_SCANCODE_KP_7,

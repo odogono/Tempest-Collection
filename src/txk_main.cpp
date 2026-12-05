@@ -387,8 +387,8 @@ bool WriteWav(const std::string& path, const std::vector<int16_t>& s, uint32_t r
   return true;
 }
 
-// Game buttons: the functions bound in the settings menu (txk_menu.cpp). Fixed: the d-pad (and the sticks, passed
-// as they are), Back = settings menu, the keyboard.
+// Game buttons: the functions bound in the settings menu (txk_menu.cpp), pad and keyboard. Fixed: the d-pad (and the
+// sticks, passed as they are), Back = settings menu, Esc.
 uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
   uint16_t b = txk_menu::VitaButtons(controls::Held(pad));
   auto set = [&](int bit, bool on) { if (on) b |= uint16_t(1u << bit); };
@@ -400,18 +400,10 @@ uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
     set(lr::RIGHT, btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT));
   }
   if (keys) {
-    set(lr::UP, keys[SDL_SCANCODE_UP]);
-    set(lr::DOWN, keys[SDL_SCANCODE_DOWN]);
-    set(lr::LEFT, keys[SDL_SCANCODE_LEFT]);
-    set(lr::RIGHT, keys[SDL_SCANCODE_RIGHT]);
-    set(lr::B, keys[SDL_SCANCODE_Z]);
-    set(lr::A, keys[SDL_SCANCODE_X]);
-    set(lr::Y, keys[SDL_SCANCODE_A]);
-    set(lr::X, keys[SDL_SCANCODE_S]);
-    set(lr::L, keys[SDL_SCANCODE_Q]);
-    set(lr::R, keys[SDL_SCANCODE_W]);
-    set(lr::START, keys[SDL_SCANCODE_RETURN]);
-    set(lr::SELECT, keys[SDL_SCANCODE_TAB]);
+    set(lr::UP, controls::DirHeld(controls::kUp));   // (the function keys: controls::Held, bound in the menu)
+    set(lr::DOWN, controls::DirHeld(controls::kDown));
+    set(lr::LEFT, controls::DirHeld(controls::kLeft));
+    set(lr::RIGHT, controls::DirHeld(controls::kRight));
   }
   return b;
 }

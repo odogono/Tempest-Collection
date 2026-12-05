@@ -425,10 +425,11 @@ private:
             // wrap quirk; gameplay still uses its original sensitivity/clamp.
             mouseDelta_=native_relative_direction(previous,uint8_t(record_.words[2]>>8));
             if(check_){if(auto it=motion_.find(script_frame());it!=motion_.end()&&(!collection.sceneHz||step_.index==0))mouse_.add_motion(it->second);if(combatPattern_&&step_.divisions>1)mouse_.add_motion(fineFrames_%1800<900?2:-2);mouse_.add_motion(scripted_mouse());record_=mouse_.sample({true});mouseDelta_=native_relative_direction(previous,uint8_t(record_.words[2]>>8));}
-            const bool* keys=SDL_GetKeyboardState(nullptr);uint32_t buttons=record_.words[1]>>16;
-            if(keys[SDL_SCANCODE_RETURN])buttons|=0x2000;
-            if(keys[SDL_SCANCODE_UP])buttons|=0x200;if(keys[SDL_SCANCODE_DOWN])buttons|=0x800;
-            if(keys[SDL_SCANCODE_LEFT])buttons|=0x400;if(keys[SDL_SCANCODE_RIGHT])buttons|=0x100;
+            uint32_t buttons=record_.words[1]>>16;
+            // Keyboard: the keys bound in the menu (controls::; the function keys come with Held below).
+            if(controls::DirHeld(controls::kUp))buttons|=0x200;if(controls::DirHeld(controls::kDown))buttons|=0x800;
+            if(controls::DirHeld(controls::kLeft))buttons|=0x400;if(controls::DirHeld(controls::kRight))buttons|=0x100;
+            buttons|=t3k_menu::NuonButtons(controls::Held(nullptr));
             // The pad's buttons as bound in the menu, and its d-pad, with the mouse (2026-12-03, owner: in mouse
             // mode only Back worked). Same bits as pad mode; the claw stays on the mouse (the stick is not used).
             if(pad_){buttons|=t3k_menu::NuonButtons(controls::Held(pad_));
@@ -438,7 +439,13 @@ private:
         }else {
             // Preserve native signed analog axes and keyboard / d-pad (Back opens the collection menu; the Nuon
             // button is a bindable one, LB by default). The collection remaps only its eleven bindable buttons.
-            auto keyboard=native_pad_record(sample_sdl_pad(nullptr,SDL_GetKeyboardState(nullptr)));
+            // Keyboard: movement keys as the d-pad; the function keys come with controls::Held below (bound in the menu).
+            NativePadSample keyMove{};keyMove.connected=true;
+            if(controls::DirHeld(controls::kUp))keyMove.held|=pad_button(PadButton::up);
+            if(controls::DirHeld(controls::kDown))keyMove.held|=pad_button(PadButton::down);
+            if(controls::DirHeld(controls::kLeft))keyMove.held|=pad_button(PadButton::left);
+            if(controls::DirHeld(controls::kRight))keyMove.held|=pad_button(PadButton::right);
+            auto keyboard=native_pad_record(keyMove);
             auto input=sample_sdl_pad(pad_);input.held&=pad_button(PadButton::up)|pad_button(PadButton::down)|pad_button(PadButton::left)|pad_button(PadButton::right);
             input.leftX=shape_stick_axis(input.leftX,settings::Num("t3k_stick_curve",2.5),settings::Num("t3k_input_gain",0.9));
             input.leftY=shape_stick_axis(input.leftY,settings::Num("t3k_stick_curve",2.5),settings::Num("t3k_input_gain",0.9));

@@ -63,13 +63,13 @@ if [ "$OS" = "Darwin" ]; then
   install_name_tool -id "@rpath/tempest_libretro.dylib" "$CORE"
   codesign --force --sign - "$CORE"
 
-  # Verify arm64 slice and required exported C symbols (retro_run + our llama_mame_lines Vector Line Export).
+  # Verify arm64 slice and required exported C symbols (retro_run, llama_mame_lines, and llama_mame_ram).
   if ! file "$CORE" | grep -q "arm64"; then
     echo "error: $CORE is not arm64: $(file "$CORE")" >&2
     exit 1
   fi
   SYMS="$(nm -gU "$CORE")"
-  for sym in _retro_run _llama_mame_lines; do
+  for sym in _retro_run _llama_mame_lines _llama_mame_ram; do
     if ! printf '%s\n' "$SYMS" | grep -qE "[[:space:]]${sym}\$"; then
       echo "error: $CORE is missing required exported symbol ${sym}" >&2
       exit 1

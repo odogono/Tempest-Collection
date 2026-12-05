@@ -17,11 +17,16 @@ next", "Collection status and open items", "Ideas from Frogacuda's native T3K").
 - Never in git or a release: game images / ROMs / BIOS / Vita firmware / save states / owner userdata / dist\ / art\
   source pictures. Jeff Minter has blessed work on these games: game-CODE reconstructions (native T3K) may go in the
   repo; game data never. The Nuance core stays built WITHOUT AOT (the AOT modules are translated game code).
+  ONE EXCEPTION (owner, 2026-12-04): the RELEASE ships TxK's 2015 PC beta (`TxK VR Demo\`: the free Jan 2015 demo +
+  Frogacuda's TxKLauncher, his gift; his repo carries both) - never in git; the release check allows only that folder,
+  as installed (demo hash checked, no uninstall.exe / play files). Credit Frogacuda for it; the launcher links his repo.
 - Credit native T3K to **Frogacuda** (never his real name), linking https://github.com/Frogacuda/OpenMinotaur.
 - Sources are in the main repo: vendored cores (third_party/virtualjaguar, NuanceResurrection; changes committed here);
   MAME + Vita3K are fetched git clones with our commits as third_party/patches/<core>/*.patch - re-export after a
   new commit in them (package_collection.ps1 warns). Never split cores into separate fork repos (owner was criticised).
-- Scripted runs ALWAYS use --userdata=logs\... (never the owner's saves). Owner bug reports with a save state: copy it
+- Scripted runs ALWAYS use --userdata=logs\... (never the owner's saves). THE LAUNCHER HAS NO --userdata: it always uses
+  the userdata\ beside itself - from the play folder only --shot / LAUNCHER_DRY_URL=1, never a real game start
+  (2026-12-04: one started the PC beta in the owner's userdata; cleaned up). Owner bug reports with a save state: copy it
   into logs\ first and test from the copy.
 - OWNER'S PLAY FOLDER: C:\JohnGames\TempestCollection (hooked to Steam, played most; the owner copies it to the Deck).
   "Refresh / update the play copy" = copy the changed exes / DLLs from build\ (tempest.exe -> TempestCollection.exe)
@@ -57,7 +62,7 @@ next", "Collection status and open items", "Ideas from Frogacuda's native T3K").
 ## Build / test
 - `build.bat` (clang + Ninja in the VS 18 env) -> build\ (tempest.exe, t2k.exe, t3k.exe, t81.exe, txk.exe + tests).
   Cores: tools\build_nuance.bat, tools\build_vita3k.bat, tools/build_mame.sh, tools\build_sg_helper.bat,
-  tools\build_t4k_helper.bat; shaders: tools/build_shaders.py (HLSL -> src/shaders/*.dxil.h).
+  tools\build_t4k_helper.bat, tools\build_txkpc_helper.bat (TxK PC beta menu DLL, 32-bit); shaders: tools/build_shaders.py (HLSL -> src/shaders/*.dxil.h).
 - `ctest` in build\ (4 T3K tests). SMOKE TEST before packaging: `python -I tools/smoke_test.py [--only ...] [--dist]`
   (~1 min; logs/smoke/sheet.png). Its "t3k play" can read 9.8% lit vs its 10% rule on a normal play picture.
 - T2K headless: `build\t2k.exe "Tempest 2000 (1994).jag" --headless --frames=N --shot=F:f.bmp --press=F:btn[:len]
@@ -67,8 +72,20 @@ next", "Collection status and open items", "Ideas from Frogacuda's native T3K").
 - Packaging: tools\package_collection.ps1 [-SkipBuild] -> dist\TempestCollection (the full play folder, never publish);
   -Release -> dist\release + dist\TempestCollection-<date>.zip (no game files; ends with a check that refuses them).
 
-## Where we are (2026-12-03)
-- 2026-12-03: **v1.4.2 released** (latest): TxK performance (surface sync off, GPU present, --perf; NOTES.md "TxK
+## Where we are (2026-12-04)
+- 2026-12-04 (evening): **v1.6.0 released** (latest): **keyboard bindings in every collection game** (CONTROLS >
+  Keyboard; controls:: keys + test switch CONTROLS_TEST_KEYS; NOTES.md "Keyboard bindings"); TxK PC beta camera (NOTES.md
+  "TXK PC BETA CAMERA" .. "HOLD"): PS Vita camera (the demo's -0.2 eye offset out), FOV 35-80 (default 40, owner's) also
+  on the d-pad in play, claw kept 5% from the edges (soft, gliding), HUD 10% from the edges at any FOV, hold = the
+  game's LT (its LB is a second Start). Owner tests camera feel on level 5 by hand. Play folder refreshed.
+- 2026-12-04: **v1.5.0 released**: **TxK 2015 PC beta** (Frogacuda's gift, SHIPPED in the release; NOTES.md
+  "TxK 2015 PC beta" and after): the Jan 2015 TxK VR demo + his TxKLauncher in `TxK VR Demo\` (gitignored), UP / DOWN
+  on TxK (PC BETA; PC BETA VR with an OpenXR runtime - untested). Our helper (src\txkpc, xinput1_3.dll): menu on Back
+  (its Back on LB), bindings, volume, save states with music (arena.h), camera follow, PlayStation pads, Steam Input
+  (import -> internal function), Deck (Wine AppDefaults DllOverrides). Own tile art (txk_pc.png), credit line + X opens
+  his repo. Also: T81 spinner only reversed in play, Tempest Tubes on the launcher tile; SG / T4K own copies under
+  Proton via registry. Play folder refreshed. Untested: VR, a state loaded after a reboot.
+- 2026-12-03: **v1.4.2 released**: TxK performance (surface sync off, GPU present, --perf; NOTES.md "TxK
   performance"), no shader notice, Vulkan held; arcade Tempest spinner direction; T3K pad buttons in Mouse mode,
   Aspect ratio Auto (default) + 16:10; held-button lag report not reproduced (T3K_HOLD_BUTTONS). Play folder
   refreshed (5 exes, .2026-12-03.bak).

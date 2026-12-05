@@ -69,6 +69,7 @@ struct Art {
   SDL_Texture* fb[2] = {nullptr, nullptr};   // feedback backgrounds
   int fb_cur = 0;
   bool fb_live = false;
+  std::string name;   // the art's file names (<name>.png, <name>_logo.png)
 };
 
 SDL_Renderer* g_ren = nullptr;
@@ -157,7 +158,10 @@ SDL_Surface* LoadRGBA(const fs::path& p) {
 
 void LoadArt(size_t i) {
   Art& a = g_art[i];
-  const std::string& id = g_entries[i].id;
+  // a version's own art (TxK's PC beta) when its files are there, else the game's
+  std::string id = g_entries[i].art.empty() ? g_entries[i].id : g_entries[i].art;
+  if (!std::filesystem::exists(g_dir / (id + ".png"))) id = g_entries[i].id;
+  a.name = id;
   if (SDL_Surface* s = LoadRGBA(g_dir / (id + ".png"))) {
     a.cover = MakeTexture(s, SDL_BLENDMODE_BLEND);
     if (SDL_Surface* small = SDL_ScaleSurface(s, 45, 60, SDL_SCALEMODE_LINEAR)) {
@@ -516,7 +520,18 @@ void SetEntries(const std::vector<Entry>& entries) {
                       !std::equal(entries.begin(), entries.end(), g_entries.begin(), g_entries.end(),
                                   [](const Entry& a, const Entry& b) { return a.id == b.id; });
   g_entries = entries;
-  if (!reload) return;
+  if (!reload) {   // the same games: an entry whose art changed (UP / DOWN on TxK) loads its art again
+    for (size_t i = 0; i < entries.size(); ++i) {
+      std::string want = entries[i].art.empty() ? entries[i].id : entries[i].art;
+      if (!std::filesystem::exists(g_dir / (want + ".png"))) want = entries[i].id;
+      if (want == g_art[i].name) continue;
+      for (SDL_Texture* t : {g_art[i].cover, g_art[i].blur, g_art[i].logo, g_art[i].logo_glow, g_art[i].fb[0], g_art[i].fb[1]})
+        if (t) SDL_DestroyTexture(t);
+      g_art[i] = Art{};
+      LoadArt(i);
+    }
+    return;
+  }
   for (Art& a : g_art)
     for (SDL_Texture* t : {a.cover, a.blur, a.logo, a.logo_glow, a.fb[0], a.fb[1]})
       if (t) SDL_DestroyTexture(t);
@@ -667,24 +682,27 @@ void Draw(SDL_Renderer* ren, int sel, double dt_in, const std::string& message) 
     Fill(w / 2 + (i - (n - 1) / 2.f) * u * 7 - s / 2, h * 0.085f - s / 2, s, s,
          i == sel ? StyleOf(g_entries[i].id).accent : Col{1, 1, 1}, i == sel ? 1.f : 0.25f);
   }
+  const std::string var_label = e.id == "sg" ? "FLAVOUR" : "VERSION";
   std::string hints;
 #ifdef __APPLE__
   if (g_keyboard_hints) {
     hints = e.variant.empty() ? "< >  CHOOSE     ENTER  " + e.action
-                              : "< >  CHOOSE     ^ v  FLAVOUR     ENTER  " + e.action;
+                              : "< >  CHOOSE     ^ v  " + var_label + "     ENTER  " + e.action;
+    if (!e.link_hint.empty()) hints += "     " + e.link_hint;
     if (!g_extra_hint.empty()) hints += "     " + g_extra_hint;
     hints += "     ESC  SETTINGS     CMD+Q  QUIT";
   } else
 #endif
   {
     hints = e.variant.empty() ? "< >  CHOOSE     A  " + e.action
-                              : "< >  CHOOSE     ^ v  FLAVOUR     A  " + e.action;
+                              : "< >  CHOOSE     ^ v  " + var_label + "     A  " + e.action;
+    if (!e.link_hint.empty()) hints += "     " + e.link_hint;
     if (!g_extra_hint.empty()) hints += "     " + g_extra_hint;
     hints += "     BACK  SETTINGS     B  QUIT";
   }
-  const float hint_u = std::min(u * 0.8f, w * 0.94f / std::max(1.f, float(hints.size()) * 6.f));
-  Text(hints,
-       w / 2, h - h * 0.04f, hint_u, {120 / 255.f, 200 / 255.f, 1}, 0.8f);
+  float hu = u * 0.8f;   // (smaller when the row is wider than the screen: e.g. 16:10 with extra hints)
+  if (const float tw = TextWidth(hints, hu); tw > w * 0.96f) hu *= w * 0.96f / tw;
+  Text(hints, w / 2, h - h * 0.04f, hu, {120 / 255.f, 200 / 255.f, 1}, 0.8f);
 
   // the start warp: beams rushing out of the panel, then white
   if (g_warp >= 0) {

@@ -161,17 +161,18 @@ std::string VersionSetting() {
     if (v == k) return v;
   return "tempest";
 }
+// Negate the spinner in play, but not on the game's own choosing screens where clockwise is already right
+// (QSTATE RAM 0x0000; Atari's ALCOMN.MAC: CREQRAT 0x16 = RATE YOURSELF, CGETINI 0x12 = high-score initials).
+bool SpinnerReverseInGame() {
+  using RamFn = const uint8_t* (*)(uint32_t);   // (our MAME core patch: the main CPU's memory)
+  const auto ram = reinterpret_cast<RamFn>(lr::CoreProc("llama_mame_ram"));   // (each time: a version change reloads)
+  const uint8_t* qstate = ram ? ram(0x0000) : nullptr;
+  return !(qstate && (*qstate == 0x16 || *qstate == 0x12));
+}
 
 uint16_t ReadPad(SDL_Gamepad* pad, const bool* keys) {
-  uint16_t b = t81_menu::PadButtons(controls::Held(pad));
-  auto set = [&](int bit, bool on) { if (on) b |= uint16_t(1u << bit); };
-  if (keys) {
-    set(lr::B, keys[SDL_SCANCODE_Z]);
-    set(lr::A, keys[SDL_SCANCODE_X]);
-    set(lr::SELECT, keys[SDL_SCANCODE_5]);
-    set(lr::START, keys[SDL_SCANCODE_1]);
-  }
-  return b;
+  (void)keys;   // (keys: bound in the menu, controls::Held reports them)
+  return t81_menu::PadButtons(controls::Held(pad));
 }
 
 fs::path StatePath(const fs::path& dir) {
@@ -365,10 +366,20 @@ int main(int argc, char** argv) {
       for (auto& s : spins)
         if (f >= s.frame && f < s.frame + s.len) sx = s.x;
       if (autoplay >= 0 && f >= autoplay) sx = (f / 90) % 2 ? 0.7f : -0.7f;   // sweep the rim both ways
-      lr::SetMouse(spinner.Step(sx, false, false, settings::Num("spinner_speed", 1.0), 0.f, 0.0), 0);
+      lr::SetMouse(
+          spinner.Step(sx, false, false, settings::Num("spinner_speed", 1.0), 0.f, 0.0, SpinnerReverseInGame()), 0);
       for (auto& s : loadstates)
         if (s.frame == f && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
       lr::RunFrame();
+      if (static const char* rd = std::getenv("T81_RAMDUMP"); rd && f % std::max(1, std::atoi(rd)) == 0) {   // (research)
+        using RamFn = const uint8_t* (*)(uint32_t);   // (our core patch: the main CPU's memory)
+        auto rf = reinterpret_cast<RamFn>(lr::CoreProc("llama_mame_ram"));
+        const uint8_t* ram = rf ? rf(0) : nullptr;
+        const size_t n = ram ? 0x800 : 0;
+        std::fprintf(stderr, "ram f%d size %zu:", f, n);
+        for (size_t i = 0; ram && i < 32 && i < n; ++i) std::fprintf(stderr, " %02x", ram[i]);
+        std::fprintf(stderr, "\n");
+      }
       auto& au = lr::Audio();
       if (!wav.empty()) wav_samples.insert(wav_samples.end(), au.begin(), au.end());
       au.clear();
@@ -544,12 +555,15 @@ int main(int argc, char** argv) {
       lr::SetButtons(btns);
       float sx = pad ? SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f : 0.f;
       if (autoplay >= 0 && frame >= autoplay) sx = (frame / 90) % 2 ? 0.7f : -0.7f;
-      const bool left = keys[SDL_SCANCODE_LEFT] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT));
-      const bool right = keys[SDL_SCANCODE_RIGHT] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT));
+      const bool left = controls::DirHeld(controls::kLeft) ||
+                        (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT));
+      const bool right = controls::DirHeld(controls::kRight) ||
+                         (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT));
       const float mdx = (k == 0) ? pending_mouse_dx : 0.f;
       if (k == 0) pending_mouse_dx = 0.f;
       lr::SetMouse(spinner.Step(std::clamp(sx, -1.f, 1.f), left, right, settings::Num("spinner_speed", 1.0), mdx,
-                                want_rel_mouse ? mouse_speed : 0.0), 0);
+                                want_rel_mouse ? mouse_speed : 0.0, SpinnerReverseInGame()),
+                   0);
       for (auto& s : loadstates)
         if (s.frame == frame && !LoadStateFile(s.path)) std::fprintf(stderr, "loadstate %s failed\n", s.path.c_str());
       lr::RunFrame();

@@ -88,6 +88,18 @@ PLAN.md "Tempest Collection" and "Collection status and open items".
 - src/lr_host.cpp: the shared libretro host for DLL cores (txk.exe: Vita3K, OpenGL on demand; t81.exe: MAME,
   software frames, mouse deltas for the spinner, save states). GET_VARIABLE answers the defaults the core declared
   (MAME takes a missing answer as an empty value). LR_LOG_DEBUG=1 shows the cores' debug log.
+- T81 SPINNER DIRECTION (2026-12-03 / 04): a positive mouse x turns MAME's claw clockwise, so right went left along the
+  near rim; SpinDelta negates it in play (owner: "left is right"). That also reversed the game's own choosing screens
+  (owner 2026-12-04), where clockwise = right already: now not negated while QSTATE (RAM 0x0000; Atari's source
+  ALCOMN.MAC / ALEXEC.MAC ROUTAD, github.com/historicalsource/tempest) is CREQRAT 0x16 (RATE YOURSELF) or CGETINI 0x12
+  (high-score initials). Other codes seen: 04 play, 0A pause (QNXTSTA in 0x0001), 02 new life, 20 / 18 / 08 end of
+  game, 1A dladr. RAM via our core patch 0002 llama_mame_ram(addr) (the main CPU's program space; libretro's
+  retro_get_memory_data guesses Tempest's vector RAM, all zeros). T81_RAMDUMP=n (headless): RAM 0x00-0x1F every n
+  frames to stderr. Tested headless: level 9 chosen with the stick right; in play right still = right on the near rim.
+- T81 VERSION ON THE LAUNCHER TILE (2026-12-04, owner): UP / DOWN = REV 3 / TEMPEST TUBES, written to t81.exe's own
+  userdata\t81_settings.txt "version" (SaveFileSetting keeps the other lines; t81's menu shows the same setting). Tile
+  hint "VERSION" for every variant but Space Giraffe's "FLAVOUR". Missing Tubes ROMs: t81 already falls back to the
+  main set with a toast. Test switch --press-down (one UP / DOWN on the selected tile at start).
 - src/host.cpp: libretro host (env callbacks, options, video XRGB8888, audio, input, save states).
 - src/main.cpp: SDL3 window + headless test mode.
 - Shared by the programs: src/menu.cpp (the settings menu, below), src/pixfont.cpp (the launcher's glowing 5x7 font and
@@ -570,6 +582,320 @@ status" (end of the T3K section); per-type details in the PLAN sections above it
 
 ## TxK
 
+### TxK 2015 PC beta (2026-12-04; Frogacuda's gift to the project)
+- What: the January 2015 "TxK VR DEMO" (Llamasoft's Oculus DK2 build, TxK-DK2.exe v1.06, 32-bit D3D11, FMOD) made
+  playable by Frogacuda's TxKLauncher (github.com/Frogacuda/TxK-VR-Demo-OpenXR-and-2D-Mod, release v0.1.0): it writes a
+  patched copy (TxK-Desktop.exe + txk_game_capture.dll) into its data folder: 2D fullscreen on the monitor or OpenXR VR,
+  the full campaign unlocked, gameplay at 60 ticks (--gameplay-hz 75), rendering at the display's rate. It checks
+  TxK-DK2.exe's SHA-256 (6d5ed0cc...ccc0) before patching.
+- Files: his release has the demo's own installer TxKVRDemoSetup.exe (NSIS 3.0a2, unsigned, asks for admin; 151 MB) +
+  TxKLauncher-0.1.0-Windows-x64.zip. Installed with `/S /D=C:\Tempest2k\TxK VR Demo` (no registry / shortcut lines in
+  its TxKDemo.nsi), the launcher zip unpacked into the same folder. Gitignored; game data, never in git or a release
+  (the release check refuses TxK-DK2.exe and anything under "TxK VR Demo\"). His launcher binary is not shipped in our
+  release either (not asked yet).
+- Collection: the TxK entry's variant (UP / DOWN, hint "VERSION"; setting txk_version = vita | pc) shows only when
+  "TxK VR Demo\TxK-DK2.exe" is in build\ / game\ / the repo folder (FindTxkPc). PC BETA runs
+  `TxKLauncher.exe --launch monitor --source <folder> --data-dir userdata\txk_pc` (first start copies ~148 MB there).
+  Its game window belongs to the grandchild TxK-Desktop.exe: child_window_exe makes the launcher push that window to the
+  front; TxKLauncher ends with the game, so the launcher comes back by itself (tested: front = TxK-Desktop at 15 s,
+  launcher front again after the game ended). Packaging hard-links the folder into game\.
+- VR (added 2026-12-04, owner's request for players with headsets; UNTESTED, no headset here): txk_version = vr,
+  UP / DOWN cycles PS VITA -> PC BETA -> PC BETA VR, the VR step only offered when an OpenXR runtime is active
+  (HKLM\SOFTWARE\Khronos\OpenXR\1 ActiveRuntime, or XR_RUNTIME_JSON; LAUNCHER_FAKE_OPENXR=1 pretends, for tests).
+  Chosen without one: "no VR runtime" + help, it doesn't start. Runs `--launch vr` (his txk_openxr_probe.exe host
+  starts TxK-Stereo-Capture.exe; that is the window pushed to the front; XInput needs no focus). Same data folder =
+  same save as monitor mode. His launcher's defaults: 2x supersampling, 60 ticks. In VR: LB recentres, Start pauses,
+  Y quits from the title. To check with a player's report: the launcher's full screen stays on the monitor meanwhile.
+- OUR MENU IN THE BETA (2026-12-04): src\txkpc\txkpc_helper.cpp, 32-bit xinput1_3.dll (tools\build_txkpc_helper.bat:
+  CMake + Ninja + cl in the vcvars32 env, SDL3 static 32-bit, fxc shaders -> build_txkpc\, copied to build\txkpc\;
+  packaging -> <play folder>\txkpc\). The launcher copies it into userdata\txk_pc\Game before each start (his
+  launcher rewrites only its own files there). The game (32-bit D3D11, FMOD, XInput 1.3 ordinal 2 only) loads it.
+  - Monitor mode only (exe TxK-Desktop.exe); in VR (TxK-Stereo-Capture.exe) it only forwards (his bridge uses LB to
+    recentre there, and the menu couldn't be seen in the headset). TXKPC_OFF=1: forwarding only.
+  - Back opens the menu: Present is hooked through the vtable of a throwaway swap chain (made at the first
+    XInputGetState, not in DllMain); at the next Present the game's frame is copied, then the helper loops INSIDE
+    Present (pumping the window's messages, reading the pad + arrows / Enter / Esc) drawing frozen frame + menu until
+    it closes - the game is paused whatever it was doing. Menu = menu.cpp drawn by SDL's software renderer into a
+    surface at ~1080 lines (4K: 1920x1080), uploaded to a dynamic texture, composited premultiplied (ONE,
+    INV_SRC_ALPHA: SDL's blending into a clear surface gives premultiplied colour); D3D state kept with
+    SwapDeviceContextState. After a long pause his bridge does not catch up (game_capture.cpp: nextTick = now when
+    now >= nextTick + tickPeriod).
+  - Bindings: controls.cpp functions fire / zap / x / y / jump (RT) / start / options (the game's Back), default
+    LB = options; hold (the game's own LB: the claw hold, level select on the title) = LT since 2026-12-04 (owner:
+    "we're missing a button"; as the Vita's L; before, nothing sent the game's LB); dpad + sticks pass through; Back never reaches the game; buttons held when the menu closes are held
+    back until released. The first connected pad in ANY XInput slot is the game's slot 1.
+  - Prompts patched in memory (exact strings, 0-padded): "...OR _3SELECT TO QUIT" -> LB, "PRESS SELECT TO CHANGE
+    MODE" -> LB, "BACK: OPTIONS  Y: QUIT" -> "LB: ...". NOT the "<Circle> button Back" help lines: Back there means
+    going back (B). The game's prompts show PlayStation symbols (it came from the PS4 build) - left as they are.
+  - Volume: FMOD_System_Create caught through the exe's import table; FMOD_ChannelGroup_SetVolume on the master group
+    = volume::Gain() (master x even loudness x the menu's Volume). Loudness measured with TXKPC_WAV=1 (FMOD's WAV
+    writer, output type 3, fmodoutput.wav in the game folder): -13.45 LUFS in play -> x0.447 (volume.cpp "txkpc").
+  - Halo (t4k | original -> --halo <demo>\Assets\TheDot64.dds) and Game speed (60 | 75 -> --gameplay-hz 75) are in
+    userdata\txkpc_settings.txt; the launcher reads them at the start (FileSetting).
+  - "Return to launcher": WM_CLOSE to the game window; it quits cleanly, TxKLauncher exits 0, the launcher comes back.
+  - Tests: TXKPC_TEST="<present>:<button>[:<len>],..." and TXKPC_SHOT="<present>:<file.bmp>,..." (presents counted
+    with the menu's; ~120 per second on a 120 Hz screen; the title is up by ~1400). The menu remembers the last row.
+  - Unexplained once: the very first scripted run didn't open the menu on a 6-present Back (no request seen); every
+    run since did. Watch for a missed Back in players' reports.
+- SAVE STATES - feasibility (2026-12-04; owner: "TxK plays loooong"). Probe (TXKPC_PROBE=1, src\txkpc\probe.h): the C
+  runtime makes ONE private heap (HeapCreate at start-up) and every game allocation goes there (~104 MB live, ~1500
+  allocations / s in play, live grows ~55 KB/s); no D3D objects are made during play (731 buffers by the start of a
+  game, then none); FMOD: 73 sounds at start, one stream per music track (createStream / Sound::release); two worker
+  threads (exe+0b4a8c). PROTOTYPE (TXKPC_ARENA=1, src\txkpc\arena.h): that heap is served by our allocator from one
+  reserved 1 GB range (its bookkeeping inside it), D3D buffers / textures / views get a never-returned AddRef and
+  Sound::release does nothing (old states can't point at freed objects); save = copy [range start, bump) + the exe's
+  .data while the game waits in Present (menu "SAVE STATE (TEST)"), load = write them back there. RESULT: in RAM, in
+  the same session, level 1: the picture right after loading = the picture at the save (score, enemies, ship), and
+  the game plays on (25 s+, no crash). 114 MB heap + 434 KB data per state; ~20 ms.
+  NOT SOLVED: across sessions (from disk after a restart) - the saved memory holds pointers to this session's D3D
+  objects, FMOD objects and handles, which differ next time (and the range must be reserved at a fixed address). Ideas:
+  record every external object by creation order and swap old -> new pointers on load (start-up creation looks
+  deterministic: check), or keep the current session's values at the words that held external pointers at the save.
+  Not tested yet: loading across a level change / death / game over / title, music after a load across tracks.
+  ACROSS SESSIONS - WORKS (2026-12-04, commit e95b8fd, still behind TXKPC_ARENA; state file = userdata\
+  txkpc_state_test.bin + .map.txt side file). Saved in one session, loaded at the title of a new one: the play goes on
+  frame for frame like the session that saved (18 shots over 4 s compared), sound on (owner watched + listened). How:
+  - SAME HEAP LAYOUT EVERY SESSION: start-up and play allocate alike (3 sessions saved at one moment: all 63435 blocks
+    the same place / class / size), but the C runtime copies the environment into the heap first (a longer variable
+    moved every later block: the game's stack held this session's addresses -> crash). The exe's runtime gets an empty
+    environment (GetEnvironmentStringsW hooked; the exe reads no variable by name). A load compares the two sessions'
+    start-up block chains (the state carries its baseline = heap at the first Present) and refuses a difference.
+  - OUTSIDE OBJECTS: all 304 non-buffer D3D objects + FMOD sounds / system are made in the same order every session
+    (checked): mapped old -> new by kind + creation index; the ~50 live buffers are saved with their contents and made
+    again; streams by name. .data: words that differed between the two start-ups and haven't changed since keep this
+    session's value (the /GS security cookie, EncodePointer'd pointers: restoring the old cookie would crash at the next
+    return). The exe makes no other-heap allocations (GetProcessHeap imported but unused: measured).
+  - EXE AT A FIXED ADDRESS: the heap holds ~49K exe pointers (vtables; 45.8K are return addresses the engine's allocator
+    records, only 27 distinct) and ~170 data words that fall in the exe's range in the same 272-byte objects (ground
+    truth: two saves of one moment at two exe bases). Moving every in-range word by the delta broke the enemies (owner:
+    "enemies would come onto the web and then fall away immediately"); the relocation-table rule caught only 6%. So the
+    helper relaunches the game from TxK-Desktop.fixed.exe (the same bytes, DYNAMIC_BASE cleared, + its manifest) at the
+    C runtime's first HeapCreate and waits for it (Frogacuda's launcher rewrites TxK-Desktop.exe every start, so that
+    file is never touched); the exe is then always at 0x400000 and a state from another base is refused. Replacing the
+    exe file (= a new random base before) then loading: frame for frame again. The launcher finds the window under
+    either name.
+  - Arena at 0x20000000 (512 MB reserved; the exe is not large address aware).
+  STILL OPEN: a load after a REBOOT (system DLLs move: pointers into them from the heap unmeasured - owner to test:
+  save, reboot, load); timers after a long gap (QPC / GetTickCount values in the heap); loads across level change /
+  death / game over; which music plays after a load across tracks; ~210 MB per state (compress: Windows Compression
+  API); slots in the menu; Frogacuda's bridge keeps its own state (not saved; background oscillators etc.). Test bug
+  fixed: a TXKPC_SHOT before the first menu set the overlay's device and the menu never opened (the old "first Back
+  didn't open" flake). Research tools: TXKPC_PROBE_D3D (probe_d3d.h), the .map.txt side file (objects, heaps, memory
+  map), a crash log (vectored handler: address, registers, exe return addresses), build_txkpc\xinput1_3.map;
+  scratch scripts classify / diff2 / owners / layout / relocs / textptrs / ptrpos.py (not kept).
+  TIMERS + LEVELS + DEATHS + GAME OVER (2026-12-04, scripted bot: fire held, 40-frame left / right sweeps; level 1
+  ends ~frame 19200 with it):
+  - TIMERS DON'T MATTER: TXKPC_SKEW=<s> (test) moves the exe's clocks (QPC, GetTickCount, timeGetTime,
+    GetSystemTimeAsFileTime). Saved with clocks +1 day, loaded with +0 and with +2 days: the two loads frame for frame
+    alike (the game runs on frames, not stored times).
+  - LEVEL CHANGE: saved near the end of level 1, loaded at the title: warp, bonus tunnel, "NEW RESTART BEST SET",
+    level 2. Saved on level 2 (after such a load), loaded in a fresh game mid-play on level 1: 24 shots frame for frame
+    like the session that saved. A death after the load (lives 2 -> 1), play on ~8000 frames. No input after a load:
+    game over -> title; the same state loaded again from there: back on level 2, plays on.
+  - FIXED ON THE WAY: (1) render target views are made during play (180 by level 1's end, a few alive): a creation-
+    index mapping met a stale one after the level change (crash: Release through a null vtable slot, exe+79973). Now
+    tracked like buffers (resource + description; Release hooked), saved, made again on the resource's counterpart
+    (the swap chain's back buffer recorded as kind 103). State file v2. (2) Our own D3D calls (menu overlay, test
+    screenshots) were kept alive and numbered: a 33 MB staging texture per screenshot filled the 2 GB address space
+    (free 1042 -> 144 MB), and the menu's objects shifted the creation order. Calls whose return address is in our DLL
+    are left alone (FromUs) - except during a load, whose remade buffers / views are the game's (else the next save
+    left them out and loading that save met stale buffers: crash in IASetVertexBuffers). Address space now steady
+    (~960-1000 MB free in play after a load; 1134 MB at start, the 512 MB arena reservation included).
+  - Tests: MENU_HOME=1 (src/menu.cpp: every opening at the top, sections closed: scripts that open the menu more than
+    once); the periodic XInput log line shows free address space + the largest block.
+  THE FEATURE (2026-12-04): ON BY DEFAULT in monitor mode (setting txkpc_states = 1, menu "Save states (next start)";
+  read at the game's start: Off runs the game exactly as before - no arena, no fixed-base relaunch; TXKPC_ARENA=0
+  also turns it off). Menu SAVE STATES: Save slot 1-5 (state_slot), Save state (stays open, toast "State saved in
+  slot N"), Load state (closes at once; else a toast: "This slot is empty", "...from another version", "...can't be
+  loaded here" (exe place / start-up layout), "...damaged"); both show the slot's save time. Files:
+  userdata\states\txkpc_slotN.state (written to .tmp, then replaced). FORMAT v3: the 44-byte header, then ONE deflate
+  stream (third_party/miniz 2.2.0, MIT, level 1, streamed in 1 MB pieces - no whole-state copy in the 32-bit process):
+  heap, .data, baseline heap + .data + exe place, buffers, RTVs, and the objects list (was the .map.txt side file,
+  now only with TXKPC_MAPFILE=1). Measured: 214 MB -> 21 MB, save 0.28 s, load 0.41 s. Tested: saved in slot 2 in one
+  session, the empty slot 3 refused with its toast, slot 2 loaded at the title of a fresh session: 18 shots over
+  2700 frames alike (the ~2% pixel difference = Frogacuda's bridge's background streaks, not saved; steady, not
+  growing). Pitfall found: at the file's end miniz still holds output with all input read - inflate must be called
+  with no input then (else "damaged").
+  QUIT HUNG AFTER A LOAD (owner, 2026-12-04, play folder): loaded a state saved in an earlier session, played, "Return
+  to launcher": the game hung (music on). Thread stacks (scratch stacks.py: WOW64 contexts + module return addresses,
+  read-only): the main thread in WaitForSingleObject(INFINITE) at exe+9415 (shutdown, from exe+800e3 -> 404800 ->
+  4066f0 -> 409400): the loader-thread record [0x576734] = {thread handle, quit flag, event handle} lives in the heap;
+  the load had put back the SAVING session's handle numbers (0x870 / 0x86c), which in this session were two unrelated
+  semaphores. The worker waits on this session's event, never signalled. My earlier tests had equal handle numbers in
+  every session (TxKLauncher from a script); the owner's sessions (from the collection's launcher) differ.
+  FIX: the .data rule for the heap too - a word that differs between the two start-up baselines and is unchanged in
+  the state takes this session's baseline value (the layouts are proven alike, so such a word is per-session: handles,
+  EncodePointer'd values, other-heap / driver pointers made at start-up) - EXCEPT words fix() translates (buffers,
+  views, D3D / FMOD objects by creation index): those first (this session's start-up buffers may be released by then:
+  the rule alone crashed in d3d11). Measured with TXKPC_TEST_HANDLES=64 (test: 64 events made first, every later handle
+  number shifts): rule off (TXKPC_TEST_NO_HEAP_RULE=1) = the owner's hang, reproduced; rule on = 1915 heap words swapped
+  (16 handles, ~150 pointers, ~1870 encoded values), 118 objects mapped, plays 18 shots alike, quits cleanly. Rule for
+  only the handles: quits, but a crash logged at exit (stale encoded pointers); for only pointers: crash in d3d11
+  (buffers, before the objects-first order). Owner's states need no new save (the rule works on any v3 file).
+- PLAYSTATION / OTHER PADS (2026-12-04; owner: "I can't make my dualsense work" - the game reads only XInput): the
+  helper reads SDL's HIDAPI gamepads (DualSense, DualShock 4, Switch Pro ...) as an Xbox pad when no XInput pad is
+  connected (ReadSdlPad; by position: Cross = A, Circle = B; Create AND the touchpad click = Back = our menu; Options =
+  Start). Only HIDAPI: SDL's XInput, RawInput, DirectInput and WGI hints off (DirectInput / WGI would CoInitialize the
+  game's thread). Events off (SDL_UpdateGamepads, at most every 2 ms; a new pad looked for twice a second). The first
+  40 button changes are logged ("SDL pad buttons"). TXKPC_NO_SDL_PADS=1 turns it off. Found here: the owner's
+  DualSense over Bluetooth, also with Steam running; presses NOT tested by me (no hands) - the owner's log will say.
+  SAVE STATES PITFALL: SDL started at the first XInput call (before the start-up baseline) changed the baseline (83K
+  words) and a load from a session without it crashed in Frogacuda's txk_game_capture.dll. Now SDL starts at the first
+  Present, right after the baseline, whatever pads there are: loads across the change fine (1915 words as before).
+  Also measured: a new helper build does NOT move the game's DLLs (87 modules at the same places, slot4 / slot5 maps);
+  ~80K heap words point into the helper itself (76K = return addresses in arena::Alloc, 4K = &g_lock, a few SDL
+  blitters): stale stack contents the game copies into heap blocks, never used - they change with every helper build
+  and the heap rule gives them this session's values (harmless).
+  OWNER'S TEST (2026-12-04, Steam Input off): Create opened the menu, nothing else worked - yet the log had every
+  press ("SDL pad buttons 1000 / 0008 / 0100 ..."). The log also had ONE XInputGetState call (present 0): the game asks
+  once at its start and, told "not connected", never asks again (Steam Input works: its virtual pad is there from the
+  start). SDL's pads start at the first Present, too late. FIX: pad 1 is always reported connected (idle without a
+  pad) - the game asks every frame; also every session starts alike, pad or none. My tests had missed it: TXKPC_TEST
+  presses made ReadPad report a pad from the first call. TXKPC_TEST_LATE=1 (test) holds the presses back until SDL's
+  start: with it a game starts and the ship moves. TXKPC_TEST_OLD_CONNECT=1 (test) = the old "not connected": a state
+  saved so loads, plays and quits in a fixed session (1914 heap words, as usual).
+- THE DECK (owner, 2026-12-04: "the game plays well, but we can't access the menu"): under Wine a DLL next to the
+  program is used only with a native-first override, so Wine's own xinput1_3 ran and our helper never loaded (no menu,
+  no save states / volume / bindings). The launcher now sets WINEDLLOVERRIDES for the beta's start (xinput1_3=n,b; his
+  launcher and the game inherit it) - struct WineOverride in launcher.cpp: OURS IN FRONT OF PROTON'S OWN VALUE (Proton
+  sets WINEDLLOVERRIDES itself: steam.exe=b and its graphics DLLs), put back after. The T4K / Space Giraffe start (own
+  copies) used to REPLACE the variable - now the same struct. Dry run (LAUNCHER_FAKE_WINE=1 LAUNCHER_DRY_URL=1, a
+  Proton-like WINEDLLOVERRIDES): "xinput1_3=n,b;steam.exe=b;d3d11=n;dxgi=n". The helper loads the real XInput by full
+  path in the system folder, as the T4K helper does (that one owner-verified on the Deck 2026-11-17). NOT tested on the
+  Deck: the helper itself under Proton (arena, the fixed-base relaunch, the D3D11 overlay under DXVK, SDL).
+- DECK, STILL NO MENU (owner, 2026-12-04, after the WINEDLLOVERRIDES change): original controls, and the intro
+  triangle off centre. Not reproduced here: at a faked 1280x800 desktop (helper TXKPC_TEST_DESKTOP=WxH hooks the game's
+  _TxkDesktopRect@8) the triangle is centred, as at 4K. The fixed-base relaunch passes the environment on (only the
+  game's C runtime sees an empty one). Diagnosis needs the Deck: the launcher now writes userdata\logs\txk_pc_start.log
+  at each beta start (helper found / copied, under Wine, the WINEDLLOVERRIDES passed, the command); with the helper
+  loaded the game copy has txkpc_helper.log (userdata\txk_pc\Game).
+  Owner: the Deck folder is the play folder copied whole; no helper log there after a Deck run, so the helper never
+  loaded. His installer only copies files (+ uninstall registry keys); his launcher never deletes from the game copy.
+  It sends the game's stdout / stderr to userdata\txk_pc\monitor.log: under Wine the launcher now also adds WINEDEBUG
+  err+all,+loaddll after Proton's own value, so that file shows which xinput1_3 was loaded, or the error.
+  DECK LOGS (owner, 2026-12-04): txk_pc_start.log = helper found + copied, under Wine yes, WINEDLLOVERRIDES =
+  "xinput1_3=n,b;dxgi=n;steam.exe=b;..." (Proton's list after ours), the right command; monitor.log EMPTY, no helper log.
+  So the variable set in our process never reached the game: Wine reads WINEDLLOVERRIDES (and WINEDEBUG) on the Linux
+  side of a process, which SetEnvironmentVariableW doesn't change (the Space Giraffe / T4K Deck setups only ever worked
+  through a Steam launch option, set by hand). FIX: under Wine the launcher writes Wine's per-program registry setting
+  HKCU\Software\Wine\AppDefaults\<exe>\DllOverrides xinput1_3 = native,builtin for TxK-Desktop.exe,
+  TxK-Desktop.fixed.exe and TxK-Stereo-Capture.exe (WineAppOverride; in the shortcut's Proton prefix, kept; logged in
+  txk_pc_start.log). WINEDEBUG dropped again. Tested only with LAUNCHER_FAKE_WINE on Windows (keys written, then
+  removed). The Space Giraffe / T4K own-copy starts still use the environment way (would need the same).
+  OWNER-VERIFIED ON THE DECK 2026-12-04: "menu works on the deck now" (the registry way).
+- TxK PC BETA CAMERA (owner, 2026-12-04: on big webs such as level 9 the claw went off screen; the Vita keeps it on).
+  Reproduced from the owner's level 9 state (slot 3, copied to logs\states). The camera code (0x4339eb; game object
+  [0x59381c]): camera x = G+0x70 (the claw's x) * P+0xa4, y = G+0x74 * P+0xa8 - 0.2 (the constant at 0x519c10),
+  z = G+0x78 + G+0x1848; P = [G+0x944] = one of three static presets 0x52d600 / 0x52d6f8 / 0x52d7f0 (follow 0.7 / 0.8;
+  the third 0.7 / 1.1 with -0.4 at +0x9c) - THE SAME VALUES AS THE VITA'S eboot.bin (PCSB00494, unencrypted: three
+  blocks, found by the tail 0.4 0.4 0.005 3.0 0.12), so the Vita's framing differs elsewhere (projection / preset
+  choice; not traced). Measured (TXKPC_CAMLOG=n logs these every n Presents): level 9 uses 0x52d6f8; with the claw at
+  the bottom of the ring (y 0.71) the camera sat 0.34 above it: off screen. y follow 1.0 still lost it; 1.4 keeps it.
+  In the upper half the demo's 0.8 shows it (more would push it down). FIX (helper ApplyCamera, each Present): the
+  current presets' y fraction = max(theirs, 1.4) while the claw's y > 0, theirs above (the same camera at y = 0, no
+  jump); x as made. Menu GAME > Camera: Follow the claw (camera_follow = 1, default) / Original (VR demo). Written only
+  where the demo's values (or ours) are; monitor mode only (in VR the helper only forwards). TXKPC_FOLLOW=<y> (test)
+  sets the lower-half value. Test presses gained stl / str (the left stick; the d-pad doesn't steer the claw).
+  Tested headless on the owner's level 9 state: the claw stays in view along the bottom; Original = the demo's
+  values. Not played by hand; other webs not checked.
+  VITA CAMERA TRACED (2026-12-04, after a player's "camera too tight, FOV slider?" + level 5 claw off screen):
+  eboot.bin text = file 0x10e0 -> 0x81000000 (data file 0x7c610 -> 0x8107c000). The "presets" are per-LEVEL records
+  (0xf8 bytes; a table of ~100 pointers at 0x810c49ec; Vita web object +4 = the record, PC G+0x944). Vita camera
+  0x81036e50: eye = claw (+0x60/64) x record (+0xa4 / +0xa8) + offsets, x scale -> +0x7ec0..c8; target = eye x
+  (+0xac / +0xb0); fov = +0x7cb4 x pi/4, near 0.1, far 20 (0x81037250); look-at up (0,-1,0), target z +6
+  (0x81037312) - ALL AS THE PC, EXCEPT the PC's "eye y - 0.2" (0x433a52: fsub [0x519c10] at 0x433a58, 6 bytes; the
+  target inherits it) - not in the Vita. That is the level 9 gap: 0.71 x 0.8 - 0.2 = 0.37, 0.34 off the claw.
+  Test TXKPC_TEST_VITACAM=1 NOPs it: level 1 bottom lane fully on screen (demo camera cuts it), camera_follow 0;
+  sheet logs\txkvr\vc_sheet.png. Even then the claw's edge is ~3-4% from the bottom (under the 5% asked).
+  PC passes: projection 0x43bc10(fov G+0x6f90 x 45 deg, aspect, 0.1, 20; output in esi) at 0x433db5 / 0x435af9 ...;
+  look-at 0x47cb00 (stdcall, renderer, eye, target, up) at 0x433f0c (background), 0x4340fc (PLAYFIELD, target z =
+  eye z + 6); 0x434e0f its own. All take eye G+0x71a0.. and target (caller ebp-0xec / -0xe8) computed before the
+  call at 0x433c57 - the place to move the camera. G+0x70 is a follow point, not the drawn claw (fit rms 0.08);
+  candidates for the drawn claw by correlation: G+0x7234 (x), G+0x7224 / 0x723c (y), 0x7204..721c.
+  Test switches added: TXKPC_TEST_LOAD=<present> (load the slot), TXKPC_LOOKLOG=1, TXKPC_TEST_PAN=dx,dy,zoom.
+  The owner's level 9 state no longer loads in logs\txxx... (heap 4 words longer at start-up; not found why).
+  BUILT (2026-12-04, helper ApplyCamera / HookEyeMat): menu GAME > Camera "PS Vita" (camera_follow = 1, default; the
+  fsub NOPed, put back for "Original (VR demo)", live) + "Field of view" 45 (as made) .. 70 (setting fov). v1.5.0's
+  1.4 follow tweak dropped (FixFollow puts 1.4 back to the record's value: old save states). The FOV that counts in
+  monitor mode is NOT the game's per-pass projection (0x43bc10 hooks: no change on screen) but the desktop "eye"
+  0x47ed40 (calls 0x433c57, 0x435964; [0] / [5] divided by k). Screens narrower than 16:9 keep the Vita's 16:9 width
+  (Deck 1280x800: 45 -> 49.4 deg vertical). The HUD texts are in the 3D scene and shrink with a wider FOV. Tested
+  headless at 16:9 and TXKPC_TEST_DESKTOP=1280x800 (logs\txkvr\h_sheet.png, menu2). Monitor mode only (VR untouched).
+  CLAW MARGIN (2026-12-04, helper KeepClawInView, setting claw_margin 5 (default) / 10 / 0 = off, menu GAME > "Keep
+  the claw in view"): the playfield is drawn through eye proj x eye view (0x47ed40 outputs, after our FOV) x the
+  playfield look-at (0x4340fc -> 0x47cb00: eye G+0x71a0..a8, target = eye x record +0xac / +0xb0 at z = G+0x78 +
+  G+0x1848 + 6, up (0,-1,0)) - logged and checked: rim points land on the drawn web exactly
+  (logs\txkvr\pf_overlay.png). G+0x70 is only a follow point (the old fits rms 0.08 came from it + blob centroids).
+  The claw: rim vertex table G+0x960 (3 doubles each, vertex count = [record]), position = [G+0x680]+0x20 (double,
+  vertex + fraction). Its drawn size, fitted on 60 shots (both cameras): 1.18 x the rim distance from the webs
+  centre outward, arms 20% of a lane past each edge (kClawOut 1.2, kClawSpread 0.2). Each game frame (the 0x433c57
+  hook) the span is projected; if outside the inner 1 - 2 x margin, eye + target shift sideways together by just
+  enough (Newton steps). Redrawn frames that skip the games eye code still hold our shift: g_shift takes it out.
+  Checked by the drawn claws yellow pixels in every shot (scratchpad edgecheck): Original camera without margin
+  reaches 0.994 (cut off); with 5% max 0.833 (Deck 1280x800 0.872), PS Vita 10% max 0.761 - never over the line.
+  On level 1 with the PS Vita camera at 45 deg the claw never gets within 5% (max ~0.78), so 5% only acts on big
+  webs / the demo camera / narrow screens. Test log: TXKPC_CLAWLOG=1 (each 100th Present: span, shift, centre).
+  Not tested: level 5 itself (no loadable state), jumps (the claw leaves the rim; not modelled), feel by hand.
+  SOFTER (owner: "a marked switch in modes when we move the camera directly"): the camera eases in from kSoftZone
+  0.2 inside the line (the claw squeezed towards it by lim_in + k tanh(x / k)) and the shift glides (kGlide 0.35 s,
+  by the clock; back to none when play stops). Owner on level 5: "the lag feels right", the claw stayed on screen
+  "just at the edge of it" (the glide lets a fast swing past the line for a moment). Owner: level 5 is the test for
+  this, level 1 runs are pointless (the claw hardly reaches the margin there).
+  HUD (owner: "quite far into the centre ... moves in with FOV changes; always eg 15% from the edge"): the score /
+  lives / PURE MODE / LEVEL texts are a pass of their own (0x434a60 writes its view to the pass block +0x918, its
+  projection 0x43bc10 called at 0x434abb, texts from 0x434b05 at fixed positions, e.g. "LEVEL %d" 0x434be1) but go
+  through the desktop eye, so our FOV shrank them. HookHudProj (on 0x434abb) scales that views x / y rows by the
+  eyes FOV factor (undone) x a spread: as made at 45 deg 16:9 the lives boxes are 17.2% in (x 0.656), PURE MODE /
+  LEVEL 16% (y 0.68); x 0.656 x (16/9) / aspect on narrower screens. Setting hud_edge 15 / 10 (default, owner) / 5 / 0 = as
+  made (GAME > "Score and lives"); the texts grow with the spread (1.07 / 1.03 at 15%). Checked at 45, 70 and
+  HOLD = THE GAME'S LT, NOT LB (owner: "LT is now acting like Start"): the demo's button map 0x406230 makes XInput
+  LB (0x100) a second Start (0x2000, as Start 0x10); its hold (the Vita's L) is LT past half -> bit 0x10 (0x40647a;
+  RT -> 0x20 jump). Our Hold now sends bLeftTrigger 255. (The title-screen test of LB "opened level select" = Start.)
+  FOV ON THE D-PAD (owner, 2026-12-04): in play (InPlayNow = the claw margin's test) d-pad up / down (and the move
+  up / down keys) step the FOV 5 deg, 35 .. 80, toast; kept from the game then. Owner tested by hand: "worked well".
+  70 on 1280x800 (logs\txkvr\hud2_sheet.png): on the 15% box each time. Enemy labels (SHOOT ME) and hints stay in
+  the scene (they belong to it).
+- SAVE STATES AND THE FOLDER PATH: the owner's level 9 state was refused in logs\txkvr ("laid the heap out
+  differently", 4 words): the game keeps its folder path on the heap, so a state loads only in a game copy whose data
+  folder path is as long as the saving one's (test: logs\txxxxxxxxxxxxxxxxxxxxxxxxxxx = as long as
+  C:\JohnGames\TempestCollection\userdata\txk_pc). So states made on the PC won't load on the Deck (Z:\home\deck\...)
+  and the reverse - refused with a message, no harm. Not fixed.
+- TxK PC BETA UNDER STEAM INPUT (owner, 2026-12-04, Steam Controller through the Steam shortcut): Back opened our menu
+  AND the game's options; LB acted as the demo's own LB (not our binding). The helper log had the right buttons (it
+  reads the system XInput: Steam's virtual pad), but our exported XInputGetState counted 1 call in 4658 frames (2000
+  by frame ~2230 without Steam): Steam's overlay diverts XInputGetState in every XInput DLL of the game - ours
+  included - to its pad, so the game read the raw pad. FIX: the game's import (XINPUT1_3 by ORDINAL #2 - FindImport
+  now matches "#n") points at GameGetState, an internal function, not at the export; KeepImport sets it back every
+  Present if anything rewrites it. Tests: TXKPC_TEST_STEAM_DETOUR=1 diverts our export to the raw pad from Present
+  300 (as Steam does after the first call); TXKPC_TEST_OLD_IMPORT=1 leaves the import on the export (= the bug:
+  reproduced, Back -> our menu + TxK Options, LB -> level select). Fixed: Back = our menu only, LB = TxK Options.
+  OWNER-VERIFIED 2026-12-04 under Steam (Steam Controller): "it works"; the log counted 2000 calls by frame 2116.
+  Every game run through Steam Input had this (not new).
+- TxK PC BETA: MUSIC AFTER A LOAD (owner, 2026-12-04: "when we load a save, the music keeps playing unbroken ...
+  levels are playing the wrong music"). TXKPC_SNDLOG=1 logs the music's FMOD calls + every 600 Presents the channels
+  heard. The game plays each track as a looping stream (createStream mode 0x0a); at a track change it pauses the old
+  channel, releases the stream (held back by the arena), makes the next stream and plays it. It has no Channel::stop.
+  Tracks don't change every level (levels 1 and 2 share SpaceisEverything.ogg; the title is youlikeitFinal.ogg; a quit
+  to the title keeps the level's track - also without a load). A load put back the game's channel handle, but the
+  channel playing was the loading session's, which nothing pointed at: it played on until... never (the game only
+  pauses the handle it holds), and the saved track never started. FIX (state file: a MusicRec after the objects -
+  optional, older states load as before): save = the last music channel's handle, stream, position (ms), volume,
+  paused; load = this session's music channels paused, the saved stream (mapped by name; one the load makes is now
+  looping, mode 0x0a) played on a new channel at the saved position, the saved handle mapped to it. Channel handles
+  are small values (007C0005): mapped like pointers (a heap word with that value elsewhere would change too; none seen).
+  Tested: save in level 1 -> load at the title (title music paused, level 1's track from 134 s; level 2 played on with
+  it, as without a load); save at the title -> load mid-game (handle 007E0005 -> 007E0009), Start: the game paused
+  007E0009 and played level 1's track - one track heard throughout. Owner's states from before: need saving again.
+- TxK PC BETA VR ON THE DECK (owner, 2026-12-04: PC BETA VR offered on the Deck, not on the PC). The PC has no
+  OpenXR runtime (the registry value is empty): right. Under Proton the registry names Proton's wineopenxr in every
+  prefix (I think), which only passes VR on to a Linux OpenXR runtime. So under Wine the launcher also wants the
+  Linux side's active_runtime.json (XDG_CONFIG_HOME, WINEHOMEDIR / USER home .config/openxr/1, /etc/xdg/openxr/1,
+  through Z:). Tests: LAUNCHER_FAKE_OPENXR=reg (only the registry pretended) + LAUNCHER_FAKE_WINE=1 -> no VR;
+  + LAUNCHER_FAKE_OPENXR_LINUX=<a folder with .config/openxr/1/active_runtime.json> -> VR. Not checked on the Deck.
+- First look (owner's PC, 4K): intro + title "TxK V1.06 - ENTER THE GROOVE TUBE" at 120 fps, ~3% CPU, 105 MB.
+  Not tested yet: playing with a pad (XInput slot 1 only), VR (no headset here), the Deck / Proton, the demo's needs (legacy DirectX
+  runtime, VC++ x86 + x64) on a clean PC. Screen captures need a DPI-aware process (else a 1920x1080 corner of 4K).
+
 ### TxK performance: surface sync off, picture on the GPU (2026-12-03; a player: too slow from level 54 "Lucky")
 - Measured with `txk.exe --perf=f.csv` (per frame: retro_run, GPU wait (glFinish), readback copy, upload + present,
   new picture by hash; process CPU time at the end). Summary: python -I tools/txk_perfsum.py f.csv [...] (per 600 frames).
@@ -1017,3 +1343,22 @@ Tooling pitfalls (cost time today)
   run exes from the current folder (use full paths).
 
 ### Defender 2000 renderer: moved to C:/LlamatronRecomp/D2K.md (2026-11-22)
+
+## Keyboard bindings (2026-12-04)
+
+A player asked for keyboard controls. Every collection program (T2K, T3K, arcade Tempest, TxK, the TxK PC beta
+helper) now has CONTROLS > Keyboard in its menu: Move left / right / up / down + every game function, "press a key"
+(A / Enter, then the key; pressing a bound key again removes it; Esc cancels), "Reset keys to defaults". Shared code:
+controls:: (settings key_<function> = "Z, Return", key_move_left ...; SDL key names). Held() reports keys as bits
+16 + function, so every game's existing FnHeld code takes them like bound buttons; DirHeld gives the movement keys.
+Defaults = the fixed keys each game had before (T2K Z / X / C / O / P+Enter, V camera new; T81 Z / X / 1 / 5; TxK
+Z / X / A / S / Q / W / Enter / Tab; T3K Z / X / J / I / K / L / Q / E / Enter / Tab, V camera new; PC beta as TxK).
+Fixed: arrows / Enter / Esc in the menus (Esc can't be bound), T2K numpad = Jaguar keypad, the F-key hotkeys. The PC
+beta helper has no SDL window: its keys come from GetAsyncKeyState (SDL scancode -> VK table) while one of the game's
+windows has the focus. Space Giraffe / Tempest 4000: not touched (their own keyboard settings).
+Tests: CONTROLS_TEST_KEYS="F" (keys read as held, no focus needed) + CONTROLS_TEST_MS=from-to[/period] (ms since SDL
+start; with a period: pressed for to - from every period). Window runs only (headless runs take scripted input only).
+Checked: T81 coin rebound to F -> CREDITS 1; T2K fire rebound to F -> into a game; T3K A rebound to F -> Choose
+starting level; TxK Enter -> into a game; PC beta Z alone -> into a game (its getenv must run at helper start: the
+game empties the environment later). Menus: logs\kmenu_*. Pitfalls: T2K's settings file is settings.txt (not
+t2k_settings.txt); `cmd //c build.bat` from bash silently builds nothing (use PowerShell `cmd /c C:\Tempest2k\build.bat`).

@@ -15,6 +15,9 @@ void Install(bool from_launcher) {
   controls::Setup({{"fire", "Fire"}, {"jump", "Jump"}, {"zap", "Superzapper"}, {"option", "Option"},
                    {"pause", "Pause"}, {"camera", "Camera view"}},
                   defaults);
+  // Keys: as the fixed keyboard was before they could be bound (Z fire, X jump, C Superzapper, O Option, P / Enter
+  // Pause); V camera is new.
+  controls::SetupKeys({"Z", "X", "C", "O", "P, Return", "V"});
 
   auto aim = [] { return settings::Str("stick_mode", "lr") == "aim"; };
   auto lr = [aim] { return !aim(); };

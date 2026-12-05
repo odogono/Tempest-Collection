@@ -36,6 +36,9 @@ void Install(bool from_launcher,bool profile_mode) {
   controls::Setup({{"a", "A / fire"}, {"b", "B / zapper"}, {"c_left", "C-left"}, {"c_up", "C-up"}, {"c_down", "C-down"},
                    {"c_right", "C-right"}, {"l", "L"}, {"r", "R / jump"}, {"start", "Start"}, {"nuon", "Nuon button"}, {"camera", "Camera view"}},
                   defaults);
+  // Keys: as the fixed keyboard was before they could be bound (native_sdl_input.h: Z A, X B, J / I / K / L the C
+  // buttons, Q L, E R, Enter Start, Tab Nuon); V camera is new.
+  controls::SetupKeys({"Z", "X", "J", "I", "K", "L", "Q", "E", "Return", "Tab", "V"});
 
   menu::SetAccent(1.f, 80 / 255.f, 1.f);   // the launcher's colour for this game (launcher_view.cpp kStyles)
   menu::Page p;
