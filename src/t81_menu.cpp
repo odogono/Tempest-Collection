@@ -22,6 +22,7 @@ void Install(bool from_launcher) {
   //                                             a      b     x     y      lb     rb    lt     rt     start   ls     rs
   const int defaults[controls::kButtonCount] = {kFire, kZap, kZap, kCoin, kNone, kZap, kNone, kFire, kStart, kNone, kNone};
   controls::Setup({{"fire", "Fire"}, {"zap", "Superzapper"}, {"start", "Start (1 player)"}, {"coin", "Coin"}}, defaults);
+  controls::SetupKeys({"Z", "X", "1", "5"});   // (the fixed keys before they could be bound)
 
   menu::SetAccent(90 / 255.f, 200 / 255.f, 1.f);   // the launcher's colour for this game (launcher_view.cpp kStyles)
   menu::Page p;

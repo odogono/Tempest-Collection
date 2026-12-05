@@ -2,14 +2,18 @@
 
 # Tempest Collection
 
-This is the latest in a series of collections made to bring the lost games of Jeff Minter (aka Llamasoft) to modern
-PCs, following our earlier releases of the iOS [Minotaur Project](https://github.com/jedeyesniv-art/MinotaurProjectRemastered)
-and [Llamasoft's Atari ST games](https://github.com/jedeyesniv-art/Llamasoft-on-the-Atari).
+This is the latest in a series of collections made to bring the lost games of Jeff Minter (aka Llamasoft) to modern PCs,
+following our earlier releases of the iOS [Minotaur
+Project](https://github.com/jedeyesniv-art/MinotaurProjectRemastered) and [Llamasoft's Atari ST
+games](https://github.com/jedeyesniv-art/Llamasoft-on-the-Atari).
 
 This project follows a line of thought I call **Emulation++**. It is not a decompilation or a recompilation: the games
 in this collection run on a heavily modified form of emulation, in which our layer catches and interprets many of the
-calls the game makes, such as its visuals and controls. This gives us much greater freedom over the presentation
-without changing anything about the original game.
+calls the game makes, such as its visuals and controls. This gives us much greater freedom over the presentation without
+changing anything about the original game.
+
+**Update:** since initial publication, this collection now includes a PC native port of Tempest 3000 and the rare PC
+Beta for TxK thanks in large parts to the efforts of [**Frogacuda**](https://github.com/Frogacuda).
 
 The project began as a simple investigation into the workings of Tempest 2000, to see whether it could be given a
 sharper vector look - the Jaguar was never capable of the smooth presentation the game begs for. The vector lines and
@@ -19,20 +23,22 @@ widescreen, and the look is complemented by our custom CRT++ filter. Every impro
 
 Once this was done, fans of the series asked whether I was going to cover the other games in the series too, so I began
 to look into it. The PS Vita's TxK was an obvious choice given its rarity, and it was easy to include through the Vita3K
-libretro core. Very little work has gone into improving this already excellent game, but you can raise its resolution
-if your machine is capable. On the Steam Deck it needs to run at native resolution. **Update:** we have fixed visual
-bugs in TxK's particle system and added support for PKG files.
+libretro core. Very little work has gone into improving this already excellent game, but you can raise its resolution if
+your machine is capable. On the Steam Deck it needs to run at native resolution. **Update:** we've taken PS Vita
+emulation about as far as we can with performance updates, but Frogacuda has provided us access to the rare PC Beta of
+TxK before it was cancelled and after some negotiation was followed by Tempest 4000. The PC beta now includes save
+states and performs very well. Please let us know of any bugs.
 
 The real discovery of this project was Tempest 3000 on the Nuon. Before starting, I wasn't even aware it existed, so
 finding out about it was exciting enough on its own. The Nuance emulator has recently reached the point where the game
-is fully playable, although early tests proved it challenging to get running at all, and the game generally needs a
-very powerful computer to give good results.
+is fully playable, although early tests proved it challenging to get running at all, and the game generally needs a very
+powerful computer to give good results.
 
 **Update:** the first release of this project was a mix of emulated gameplay with a redrawn renderer on top, along with
 various hacks to help performance. **Frogacuda** (who is working on an excellent port of Llamasoft's Minotaur Project:
 [OpenMinotaur](https://github.com/Frogacuda/OpenMinotaur)) has very kindly given us a fully native PC port of Tempest
-3000 that hooks into the work already done and improves on it by several orders of magnitude. All thanks and respect
-are due to him!
+3000 that hooks into the work already done and improves on it by several orders of magnitude. All thanks and respect are
+due to him!
 
 Tempest 3000 can be found online as an ISO file; this project also includes a tool that unpacks and compresses it to
 make better use of disc space.
@@ -72,6 +78,7 @@ when you quit. Back (View) on the pad (or Esc on the keyboard) opens each game's
 | Tempest 3000 (2000) | Nuon | Native reconstruction by Frogacuda + our GPU renderer |
 | Space Giraffe (2008) | PC (Windows only) | Your copy (Steam or elsewhere), started and patched by the launcher |
 | TxK (2014) | PS Vita | Vita3K core (OpenGL on Windows, Vulkan via MoltenVK on macOS) |
+| TxK (2015 PC beta) | PC (Windows only) | The January 2015 TxK VR demo opened up to the full game, in 2D or VR: Frogacuda's mod + our helper. **Included** in Windows releases |
 | Tempest 4000 (2018) | PC (Windows only) | Your copy (Steam, Amazon, GOG...), started and patched by the launcher |
 
 The last panel, **More Llamasoft**, lists Jeff Minter's games on Steam, our other collections and Frogacuda's
@@ -98,11 +105,17 @@ where it goes.
 
 Tempest 3000 needs only its disc image: no Nuon BIOS and no emulator (the game runs as native C++).
 
+TxK's 2015 PC beta (Windows / Steam Deck only) is the one game that comes with the Windows release
+(`game\TxK VR Demo\`: the free January 2015 demo with Frogacuda's TxKLauncher, his gift to the project). On Windows
+and Steam Deck, up / down on the TxK panel chooses PS VITA or PC BETA (and PC BETA VR when a VR headset's OpenXR
+runtime is set up). On native macOS, TxK runs only as the PS Vita version via Vita3K.
+
 ### Requirements
 
-- **Windows:** Windows 10 / 11 (64-bit) with a Direct3D 12 capable GPU; a gamepad (Xbox layout) recommended. Keyboard works too.
-- **macOS:** macOS 13.3 (Ventura) or later on Apple Silicon (M1 or newer, Metal); gamepad or keyboard.
+- **Windows:** Windows 10 / 11 (64-bit) with a Direct3D 12 capable GPU; a gamepad (Xbox layout) recommended. Keyboard works too, and its keys can be changed in each game's menu (Esc), CONTROLS > Keyboard (Space Giraffe and Tempest 4000 have their own keyboard settings).
+- **macOS (native):** macOS 13.3 (Ventura) or later on Apple Silicon (M1 or newer, Metal); gamepad or keyboard (remappable in CONTROLS > Keyboard).
 - **Steam Deck:** runs through Proton (see below).
+- **Mac (CrossOver):** Windows build also runs in CodeWeavers CrossOver 24 or later (see below).
 
 ### Installing
 
@@ -126,6 +139,11 @@ Tempest 3000 needs only its disc image: no Nuon BIOS and no emulator (the game r
 `TempestCollection.exe` to Steam as a non-Steam game and force Proton (Properties > Compatibility). In the launcher, Y
 puts the library art in place. Space Giraffe and Tempest 4000 need a one-time Steam launch option each; the launcher
 shows the exact line to paste when it is missing.
+
+**Mac (CrossOver):** unzip, put your game files in `game`, then double-click `Install in CrossOver.tie` (CrossOver
+shows it as "Untrusted" because it is not from CodeWeavers' own list) and choose the unzipped `TempestCollection`
+folder when CrossOver asks for the installer. CrossOver copies it into a new bottle and lists Tempest Collection there
+as a launcher. Game files added later go in the bottle (Open C: Drive > Tempest Collection > game).
 
 ### Per game
 
@@ -178,6 +196,21 @@ shows the exact line to paste when it is missing.
 - The picture goes to the window on the GPU, and Vita3K's surface sync is off, so the busiest late levels run much
   lighter (`present = copy` in `userdata\txk_settings.txt` restores the old way).
 
+**TxK 2015 PC beta** (Frogacuda's mod of the January 2015 TxK VR demo)
+- Frogacuda's TxKLauncher runs it on the monitor (2D) or in VR (OpenXR: SteamVR, Quest Link, WMR ...); the first start
+  makes a copy of the game in `userdata\txk_pc` (about 150 MB).
+- Our helper (`txkpc\xinput1_3.dll`, copied into that copy) adds the settings menu on Back (the game's own Back moves
+  to LB, and its prompts say so), button remapping, even loudness, and PlayStation pads (DualSense, DualShock 4) with
+  Steam Input on or off. The claw's hold (the PS Vita's L) is on LT, jump on RT.
+- Save states in five slots, kept between sessions, with the music where it was. They load only in the copy that made
+  them (a state from the PC won't load on the Deck).
+- Camera: PS Vita (default) frames the web as the PS Vita TxK does; Original is the VR demo's own camera (made for
+  headsets, it sits higher). Screens narrower than 16:9 (the Steam Deck) still see the full 16:9 width.
+- Field of view 35 - 80 degrees (default 40; 45 as made): in the menu, or d-pad up / down in play.
+- Keep the claw in view: the camera eases sideways when the claw comes near the screen's edge (5% default, 10%, off).
+- Score and lives stay at a fixed distance from the screen's edges at any field of view (10% default, 15%, 5%, as made).
+- Halo (Frogacuda's Tempest 4000 halo or the original dot) and game speed (75 ticks, for 75 Hz headsets).
+
 **Tempest 4000** (Steam)
 - A small helper (a proxy `xinput1_4.dll`) skips the start-up video mode window and starts at your desktop's
   resolution and refresh rate (including 4K at 120 Hz, which the game's own list can't reach).
@@ -188,12 +221,14 @@ shows the exact line to paste when it is missing.
   immediately.
 - CRT looks: off, CRT+ and, where the renderer allows it, CRT++ (trails, bleed, glow); fine-tune sliders.
 - Even loudness: every game is measured and levelled to the same loudness, with a master volume in the launcher.
-- Button remapping in every game's menu.
+- Button remapping in every game's menu, and keyboard keys too (Controls > Keyboard: movement and every game
+  function; the defaults are the keys each game had before).
 
 ### Known issues
 
 - Space Giraffe: the in-game "hi-res objects" option is not remembered between sessions (a bug in the game itself).
 - TxK: touchscreen input on the Steam Deck is untested.
+- TxK PC beta: VR is untested (no headset here), and so is loading a save state after the PC restarts.
 - Tempest 3000: at 60Hz / 120Hz the framebuffer effects (trails, zooms) are tuned approximations of the original's;
   Original framerate uses the exact per-tick effects.
 
@@ -209,7 +244,9 @@ MAME and Vita3K as patches (`third_party/patches`).
    use and applies our patches. Unzip Strawberry Perl Portable 5.42.3.1 (64-bit) to `third_party/strawberry`.
 2. `build.bat` - the launcher and the four programs into `build\` (Virtual Jaguar is built into `t2k.exe`).
 3. `bash tools/build_mame.sh` (the arcade core, the Tempest driver only),
-   `tools\build_vita3k.bat` (TxK's core), `tools\build_t4k_helper.bat` and `tools\build_sg_helper.bat` (the Steam helpers).
+   `tools\build_vita3k.bat` (TxK's core), `tools\build_t4k_helper.bat` and `tools\build_sg_helper.bat` (the Steam helpers),
+   `tools\build_txkpc_helper.bat` (the TxK PC beta's helper). The release also needs the PC beta in `TxK VR Demo\`
+   (from Frogacuda's repo: the demo installed there, with his `TxKLauncher.exe`).
 4. The launcher's art and sounds are in `art/` already. To remake them: `tools/launcher_art.py` and
    `tools/more_art.py` (from source pictures in `art/`, not in git), `tools/steam_art.py`, `tools/github_art.py`,
    `tools/launcher_sounds.py` (from the games' files).
@@ -250,12 +287,16 @@ dependencies required for the packaged app).
   cover art and plays a few of their sounds.
 - Tempest 3000's native reconstruction: [Frogacuda](https://github.com/Frogacuda) - see also his
   [OpenMinotaur](https://github.com/Frogacuda/OpenMinotaur).
+- TxK's 2015 PC beta: found, opened up to the full game and made to run in 2D and VR by
+  [Frogacuda](https://github.com/Frogacuda) ([TxK-VR-Demo-OpenXR-and-2D-Mod](https://github.com/Frogacuda/TxK-VR-Demo-OpenXR-and-2D-Mod)),
+  who gifted it to the project. The demo itself: Jeff Minter, Llamasoft, 2015.
 - [Virtual Jaguar libretro](https://github.com/libretro/virtualjaguar-libretro) (GPL-3.0),
   [MAME](https://github.com/libretro/mame) (GPL-2.0+),
   [Vita3K libretro](https://github.com/WizzardSK/vita3k-libretro) (GPL-2.0),
   [SDL 3](https://libsdl.org) (zlib),
-  [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Apache-2.0),
-  [libsndfile](https://libsndfile.github.io/libsndfile/) (LGPL-2.1).
+  [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Apache-2.0, macOS),
+  [libsndfile](https://libsndfile.github.io/libsndfile/) (LGPL-2.1),
+  [miniz](https://github.com/richgel999/miniz) (MIT; Windows TxK PC beta save states).
   Programs containing GPL code (`t2k`, the cores) are distributed under the GPL; the release's `licences` folder
   (`TempestCollection.app/Contents/Resources/licences/` on macOS) has every licence text and says where each part's
   source is.

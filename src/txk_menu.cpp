@@ -25,6 +25,7 @@ void Install(bool from_launcher) {
   controls::Setup({{"cross", "Cross"}, {"circle", "Circle"}, {"square", "Square"}, {"triangle", "Triangle"},
                    {"l", "L"}, {"r", "R"}, {"start", "Start"}, {"select", "Select"}},
                   defaults);
+  controls::SetupKeys({"Z", "X", "A", "S", "Q", "W", "Return", "Tab"});   // (the fixed keys before they could be bound)
 
   menu::SetAccent(80 / 255.f, 200 / 255.f, 1.f);   // the launcher's colour for this game (launcher_view.cpp kStyles)
   menu::Page p;

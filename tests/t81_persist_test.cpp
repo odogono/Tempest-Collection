@@ -193,6 +193,9 @@ void TestSpinnerMath() {
   // Simultaneous d-pad + mouse sums both.
   sp.Reset();
   Require(sp.Step(0.f, false, true, 1.0, 3.0f, 1.0) == -7, "d-pad + mouse sum");
+  // Choosing screens (RATE YOURSELF / high-score initials) pass reverse=false so clockwise stays positive.
+  sp.Reset();
+  Require(sp.Step(0.f, false, true, 1.0, 3.0f, 1.0, false) == 7, "unreversed d-pad + mouse sum");
 }
 
 }  // namespace

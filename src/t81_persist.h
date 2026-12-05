@@ -181,7 +181,8 @@ struct Spinner {
     mouse_carry = 0.0;
   }
 
-  int Step(float stick_x, bool left, bool right, double spinner_speed, float mouse_dx, double mouse_speed) {
+  int Step(float stick_x, bool left, bool right, double spinner_speed, float mouse_dx, double mouse_speed,
+           bool reverse = true) {
     float x = std::fabs(stick_x) < 0.15f ? 0.f : stick_x;
     if (x != 0.f) x = (x > 0 ? 1.f : -1.f) * std::pow((std::fabs(x) - 0.15f) / 0.85f, 1.5f);
     if (left) x = -1.f;
@@ -204,10 +205,12 @@ struct Spinner {
       d_mouse = int(want);
       mouse_carry = want - d_mouse;
     }
-    // Negated: a positive mouse x turns MAME's Tempest claw clockwise, so pushing right (stick, d-pad, or
+    // Negated in play: a positive mouse x turns MAME's Tempest claw clockwise, so pushing right (stick, d-pad, or
     // mouse/trackpad xrel > 0) moved left along the near rim. Negating both keeps stick and mouse consistent
-    // (right = counterclockwise = rightwards at the bottom of the web, as in T2K).
-    return -(d_stick + d_mouse);
+    // (right = counterclockwise = rightwards at the bottom of the web, as in T2K). On the game's own choosing
+    // screens (RATE YOURSELF / high-score initials), clockwise is already right so the caller passes reverse=false.
+    const int total = d_stick + d_mouse;
+    return reverse ? -total : total;
   }
 };
 

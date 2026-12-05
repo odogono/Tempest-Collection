@@ -17,7 +17,7 @@
 // --steam-button presses Y at start (logs the result); LAUNCHER_STEAM_NOT_RUNNING=1 never closes the real Steam (tests).
 // Steam entries say what to do when not set up: buy / install (A opens the store page), a missing helper, or on the
 // Deck the launch option to add (read from Steam's localconfig.vdf; Steam rewrites it, so we can't set it).
-// Keys: Left / Right (d-pad, left stick) choose, Up / Down the variant (Space Giraffe: Acid / Nuxx), Enter / A start,
+// Keys: Left / Right (d-pad, left stick) choose, Up / Down the variant (Space Giraffe: Acid / Nuxx; Tempest: rev 3 / Tempest Tubes; TxK on Windows: PS Vita / the 2015 PC beta / its VR mode), Enter / A start,
 // Y (keyboard S) adds the collection to Steam with its library art (Steam is closed for it and started again), or
 // when it is in Steam already (always on the Deck) writes the art (steam_shortcut.cpp). F11 fullscreen, Esc / B quit. Steam games: Tempest 4000; Space Giraffe (the helper d3d9.dll is copied next to the game
 // and its flavour written to sg_helper.txt there before Steam starts it).
@@ -79,6 +79,13 @@ const char kDefaults[] =
     "# Space Giraffe flavour: acid or nuxx (UP / DOWN on its entry changes and remembers).\n"
     "sg_flavour = acid\n"
     "\n"
+#ifdef _WIN32
+    "# TxK: vita (the PS Vita game in Vita3K), pc (the January 2015 PC beta, the Oculus demo opened up to the full\n"
+    "# game and 2D play by Frogacuda's TxKLauncher) or vr (the PC beta in a VR headset, through OpenXR: SteamVR,\n"
+    "# Meta Quest Link ...). UP / DOWN on its entry changes it when the beta is there (vr: when a headset runtime is).\n"
+    "txk_version = vita\n"
+    "\n"
+#endif
     "# Tempest 3000's disc: 1 = on starting it, offer to compress the .iso (743 MB -> ~196 MB), then to delete the\n"
     "# .iso; answering no sets these to 0 (never asked again; t3k.exe plays the compressed disc when it is there).\n"
     "t3k_offer_compress = 1\n"
@@ -143,6 +150,9 @@ struct Game {
   bool store = false;   // a Steam game not installed: A opens its Steam store page
   launcher_util::RevealTarget reveal;   // missing game/firmware files: A reveals this folder in the file manager
   fs::path exe;         // a Steam game from elsewhere (OwnCopy): the launcher runs this program itself
+  std::string variant;  // TxK: "PS VITA" / "PC BETA" when the PC beta is there (UP / DOWN change it)
+  std::string page;     // a web page X opens (TxK's PC beta: Frogacuda's repo), with its hint
+  std::string page_hint;
 };
 
 using path_util::BaseParent;
@@ -179,6 +189,9 @@ fs::path SelfExePath(const char* argv0) {
 }
 
 #ifdef _WIN32
+// TxK's 2015 PC beta is Frogacuda's: the January 2015 TxK VR demo opened up to the full game, made to run in 2D and
+// in VR (OpenXR) by his TxKLauncher - his gift to the project. The launcher credits him and X opens his repo.
+constexpr const char* kFrogacudaTxkRepo = "https://github.com/Frogacuda/TxK-VR-Demo-OpenXR-and-2D-Mod";
 // The program a Steam game runs as (the launcher waits for it to hand it the front and to come back when it quits).
 const wchar_t* SteamExe(const char* app) {
   if (std::strcmp(app, kSteamAppSG) == 0) return L"SpaceGiraffePC.exe";
@@ -223,6 +236,56 @@ bool UnderWine() {
   static const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr ||
                            std::getenv("LAUNCHER_FAKE_WINE") != nullptr;
   return wine;
+}
+
+// Under Wine a helper DLL next to a program (xinput1_3.dll, d3d9.dll) is only used with a native-first override; a
+// program we start inherits ours. Proton has a WINEDLLOVERRIDES of its own (its graphics DLLs among them): ours goes in
+// front of it, not in its place. Put back as it was when this goes.
+// (WINEDEBUG goes after Proton's own value instead: its "-all" would switch ours off.)
+struct WineOverride {
+  const wchar_t* var = L"WINEDLLOVERRIDES";
+  std::wstring old;
+  bool had = false, set = false;
+  explicit WineOverride(const wchar_t* add, const wchar_t* name = L"WINEDLLOVERRIDES") : var(name) {
+    if (!UnderWine()) return;
+    const bool debug = std::wcscmp(var, L"WINEDEBUG") == 0;
+    std::vector<wchar_t> b(32768);
+    had = GetEnvironmentVariableW(var, b.data(), DWORD(b.size())) > 0;
+    if (had) old = b.data();
+    const std::wstring now = !had || old.empty() ? std::wstring(add)
+                             : debug           ? old + L"," + add
+                                               : std::wstring(add) + L";" + old;
+    set = SetEnvironmentVariableW(var, now.c_str()) != 0;
+    if (std::getenv("LAUNCHER_DRY_URL")) std::fprintf(stderr, "launcher: %ls=%ls\n", var, now.c_str());
+  }
+  ~WineOverride() {
+    if (set) SetEnvironmentVariableW(var, had ? old.c_str() : nullptr);
+  }
+};
+
+// Wine's per-program DLL setting in the prefix's registry (HKCU\Software\Wine\AppDefaults\<exe>\DllOverrides): read
+// by Wine for that program however it was started. The environment way (WineOverride) did not reach the TxK PC beta's
+// game on the Deck (owner, 2026-12-04: still no menu; our start log showed the variable set, the helper copied, and no
+// helper log): Wine takes WINEDLLOVERRIDES from the Linux side of a process, which a change made here doesn't reach.
+// Only under Wine; returns what it did, for the start log.
+std::string WineAppOverride(const wchar_t* exe, const wchar_t* dll, const wchar_t* order) {
+  if (!UnderWine()) return {};
+  const std::wstring key = std::wstring(L"Software\\Wine\\AppDefaults\\") + exe + L"\\DllOverrides";
+  HKEY k = nullptr;
+  LONG r = RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr);
+  if (r == ERROR_SUCCESS) {
+    r = RegSetValueExW(k, dll, 0, REG_SZ, reinterpret_cast<const BYTE*>(order),
+                       DWORD((std::wcslen(order) + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+  }
+  auto utf8 = [](const std::wstring& w) {   // (PathUtf8 comes later in this file)
+    std::string o(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, o.data(), int(o.size()), nullptr, nullptr);
+    if (!o.empty()) o.pop_back();
+    return o;
+  };
+  return "HKCU\\" + utf8(key) + " " + utf8(dll) + " = " + utf8(order) +
+         (r == ERROR_SUCCESS ? ": ok\n" : ": error " + std::to_string(r) + "\n");
 }
 
 // Under Proton a Steam game runs in its own Wine prefix, out of our process list - but Linux's own list is on Wine's
@@ -664,6 +727,112 @@ bool OpenDirectoryInFileManager(const fs::path& dir, std::string* error) {
 #endif
 }
 
+// A key = value from another program's settings file (e.g. userdata/t81_settings.txt or txkpc_settings.txt), or def.
+std::string FileSetting(const fs::path& file, const std::string& key, const std::string& def) {
+  std::ifstream f(file);
+  std::string line;
+  auto trim = [](std::string t) {
+    while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back()))) t.pop_back();
+    size_t i = 0;
+    while (i < t.size() && std::isspace(static_cast<unsigned char>(t[i]))) ++i;
+    return t.substr(i);
+  };
+  while (std::getline(f, line)) {
+    if (const size_t h = line.find('#'); h != std::string::npos) line.resize(h);
+    const size_t eq = line.find('=');
+    if (eq != std::string::npos && trim(line.substr(0, eq)) == key) return trim(line.substr(eq + 1));
+  }
+  return def;
+}
+// Sets key = value in another program's settings file, keeping its other lines (a new file if there is none).
+void SaveFileSetting(const fs::path& file, const std::string& key, const std::string& value) {
+  std::vector<std::string> lines;
+  {
+    std::ifstream f(file);
+    for (std::string line; std::getline(f, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      lines.push_back(line);
+    }
+  }
+  bool done = false;
+  for (auto& line : lines) {
+    std::string k = line.substr(0, std::min(line.find('='), line.find('#')));
+    while (!k.empty() && std::isspace(static_cast<unsigned char>(k.back()))) k.pop_back();
+    size_t i = 0;
+    while (i < k.size() && std::isspace(static_cast<unsigned char>(k[i]))) ++i;
+    if (line.find('=') != std::string::npos && k.substr(i) == key && !done) {
+      line = key + " = " + value;
+      done = true;
+    }
+  }
+  if (!done) lines.push_back(key + " = " + value);
+  std::error_code ec;
+  if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
+  std::ofstream o(file, std::ios::binary | std::ios::trunc);
+  for (const auto& line : lines) o << line << "\n";
+}
+// Arcade Tempest's version: t81's own setting (<userdata>/t81_settings.txt "version"; its menu has it too), chosen
+// on the launcher's tile with UP / DOWN (owner, 2026-12-04): tempest = rev 3, temptube = Tempest Tubes.
+fs::path T81Settings(const fs::path& udir) { return udir / "t81_settings.txt"; }
+std::string T81Version(const fs::path& udir) {
+  return FileSetting(T81Settings(udir), "version", "tempest") == "temptube" ? "temptube" : "tempest";
+}
+
+#ifdef _WIN32
+// TxK's 2015 PC beta: the January 2015 TxK VR demo (TxK-DK2.exe, Llamasoft's Oculus DK2 build) in a folder named
+// "TxK VR Demo", run by Frogacuda's TxKLauncher.exe in that folder (github.com/Frogacuda/TxK-VR-Demo-OpenXR-and-2D-Mod):
+// it makes a patched copy (2D on the monitor, the full campaign, any frame rate) in its data folder and starts that.
+fs::path FindTxkPc(const fs::path& base) {
+  for (const fs::path& d : {base, base / "game", base.parent_path().parent_path()}) {
+    std::error_code ec;
+    if (fs::exists(d / "TxK VR Demo" / "TxK-DK2.exe", ec)) return d / "TxK VR Demo";
+  }
+  return {};
+}
+std::string TxkVersion() {   // vita, pc or vr
+  const std::string v = settings::Str("txk_version", "vita");
+  return v == "pc" || v == "vr" ? v : "vita";
+}
+bool TxkPcChosen() { return TxkVersion() != "vita"; }
+
+// An OpenXR runtime is set up (a VR headset's software: SteamVR, Meta Quest Link, WMR...): the loader's active runtime
+// in the registry, or XR_RUNTIME_JSON. LAUNCHER_FAKE_OPENXR=1 pretends there is one (tests on a PC without VR).
+// Under Proton the registry always names Proton's own wineopenxr (owner, 2026-12-04: PC BETA VR offered on the Deck,
+// which has no headset); it only passes VR on to a Linux OpenXR runtime, so there one must be set up on the Linux side:
+// the loader's active_runtime.json in the user's config ($XDG_CONFIG_HOME or ~/.config) or the system's (/etc/xdg),
+// seen through Wine's Z: drive. LAUNCHER_FAKE_OPENXR_LINUX=<dir> (tests): that folder stands for the Linux home.
+bool LinuxOpenXrRuntime() {
+  std::vector<fs::path> homes;
+  if (const char* t = std::getenv("LAUNCHER_FAKE_OPENXR_LINUX")) homes.push_back(t);
+  if (const char* w = std::getenv("WINEHOMEDIR")) {   // "\\??\\Z:\\home\\deck"
+    std::string h = w;
+    if (h.rfind("\\??\\", 0) == 0) h = h.substr(4);
+    homes.push_back(h);
+  }
+  if (const char* u = std::getenv("USER")) homes.push_back(fs::path("Z:\\home") / u);
+  std::vector<fs::path> files;
+  if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x == '/') files.push_back(fs::path("Z:") / x / "openxr/1/active_runtime.json");
+  for (const fs::path& h : homes) files.push_back(h / ".config" / "openxr" / "1" / "active_runtime.json");
+  files.push_back("Z:\\etc\\xdg\\openxr\\1\\active_runtime.json");
+  for (const fs::path& f : files) {
+    std::error_code ec;
+    if (fs::exists(f, ec)) return true;
+  }
+  return false;
+}
+bool OpenXrRuntime() {
+  // (LAUNCHER_FAKE_OPENXR=reg: only the registry entry is pretended - Proton's - the rest is checked)
+  const char* fake = std::getenv("LAUNCHER_FAKE_OPENXR");
+  if ((fake && std::strcmp(fake, "reg") != 0) || std::getenv("XR_RUNTIME_JSON")) return true;
+  wchar_t buf[1024] = {};
+  DWORD size = sizeof(buf);
+  const bool reg = fake || (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1", L"ActiveRuntime",
+                                         RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS && buf[0]);
+  if (!reg) return false;
+  return !UnderWine() || LinuxOpenXrRuntime();
+}
+#endif
+
 // The game files each program needs (searched as the program itself searches: next to it and in game/, or on macOS
 // .app bundles in <parent-of-.app>/game and ~/Library/Application Support/TempestCollection/game). Empty when they are
 // there, else the launcher's help lines: what is missing and where it goes. The collection ships without them.
@@ -825,7 +994,45 @@ std::vector<Game> MakeGames(const path_util::AppPaths& app, const std::string& u
        ""},
   };
 #endif
+#ifdef _WIN32
+  const bool txk_pc_there = !FindTxkPc(base).empty();
+#endif
   for (auto& x : g) {
+    if (std::strcmp(x.id, "t81") == 0 && T81Version(udir) == "temptube") {
+      x.variant = "TEMPEST TUBES";
+      x.detail = "1981 - ARCADE - TEMPEST TUBES";
+    } else if (std::strcmp(x.id, "t81") == 0) {
+      x.variant = "REV 3";
+    }
+#ifdef _WIN32
+    if (std::strcmp(x.id, "txk") == 0 && (txk_pc_there || TxkPcChosen())) {
+      const std::string v = TxkVersion();
+      x.variant = v == "vr" ? "PC BETA VR" : v == "pc" ? "PC BETA" : "PS VITA";
+      if (TxkPcChosen()) {
+        x.detail = v == "vr" ? "2015 - PC BETA - VR" : "2015 - PC BETA";
+        x.by = "LLAMASOFT - 2D / VR MOD BY FROGACUDA";
+        x.page = kFrogacudaTxkRepo;
+        x.page_hint = "X  FROGACUDA'S PAGE";
+        x.target = "TxKLauncher.exe";
+        const fs::path dir = FindTxkPc(base);
+        if (dir.empty()) {
+          x.status = "game files needed";
+          x.help = {"Needs the January 2015 TxK VR demo (TxK-DK2.exe) in a folder named \"TxK VR Demo\"",
+                    "in the game folder:", "    " + (base / "game").string(), "(or UP / DOWN: the PS Vita version)"};
+        } else if (!fs::exists(dir / "TxKLauncher.exe")) {
+          x.status = "TxKLauncher.exe not found";
+          x.help = {"Needs Frogacuda's TxKLauncher.exe (github.com/Frogacuda/", "TxK-VR-Demo-OpenXR-and-2D-Mod) in",
+                    "    " + PathUtf8(dir)};
+        } else if (v == "vr" && !OpenXrRuntime()) {
+          x.status = "no VR runtime";
+          x.help = {"VR needs a headset and its OpenXR runtime set up (SteamVR, Meta Quest",
+                    "Link, Windows Mixed Reality ...; the headset's app makes it the active one).",
+                    "(or UP / DOWN: PC BETA on the monitor)"};
+        }
+        continue;
+      }
+    }
+#endif
     if (x.kind == Kind::NotYet) x.status = "coming later";
     else if (x.kind == Kind::Unsupported) {
       x.status = "Windows only";
@@ -1055,6 +1262,9 @@ std::vector<lview::Entry> ViewEntries(const std::vector<Game>& games) {
     if (g.kind == Kind::Steam && std::strcmp(g.target, kSteamAppSG) == 0 &&
         (g.status.empty() || g.status == "setup needed"))
       e.variant = settings::Str("sg_flavour", "acid") == "acid" ? "ACID" : "NUXX";
+    if (!g.variant.empty()) e.variant = g.variant;
+    if (std::strcmp(g.id, "txk") == 0 && g.variant.rfind("PC BETA", 0) == 0) e.art = "txk_pc";   // (purple, "PC BETA")
+    if (!g.page.empty()) e.link_hint = g.page_hint;
     out.push_back(e);
   }
   return out;
@@ -1110,6 +1320,7 @@ int main(int argc, char** argv) {
   std::string shot;   // --shot=<file.bmp>: draw one frame, save it, exit (tests)
   int select_arg = -1;   // --select=N: start with entry N selected (tests: its instructions in --shot)
   bool steam_button_arg = false;   // --steam-button: press Y (add to Steam / its art) at start (tests)
+  bool press_down = false;
   bool press_start = false;        // --press-start: press A on the selected entry at start (tests: its questions)
   std::string compress_test;       // --compress-test=<iso>
   // Tests of the T3K disc questions (with --press-start): --answers=<y|n per question, in order; c = cancel the
@@ -1129,6 +1340,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]).rfind("--select=", 0) == 0) select_arg = std::atoi(argv[i] + 9);
     if (std::string(argv[i]) == "--steam-button") steam_button_arg = true;
     if (std::string(argv[i]) == "--press-start") press_start = true;
+    if (std::string(argv[i]) == "--press-down") press_down = true;   // (tests: UP / DOWN once on the selected entry)
     if (std::string(argv[i]).rfind("--compress-test=", 0) == 0) compress_test = argv[i] + 16;
     if (std::string(argv[i]).rfind("--answers=", 0) == 0) answers_arg = argv[i] + 10;
     if (std::string(argv[i]).rfind("--prompt-shots=", 0) == 0) prompt_shots = argv[i] + 15;
@@ -1262,6 +1474,7 @@ int main(int argc, char** argv) {
   HANDLE child = nullptr;
   uint64_t child_started = 0, child_first_push = 0;
   int child_pushed = 0;        // times the game's window was brought to the front
+  const wchar_t* child_window_exe = nullptr;   // the game's window belongs to this program, not `child` (TxK PC beta)
   const wchar_t* steam_wait = nullptr;   // a Steam game's program we wait to appear (then it is `child`)
   uint64_t steam_wait_start = 0, last_push = 0;
   // Under Proton (the Deck): a started Steam game is watched in Linux's process list; when it ends the launcher takes
@@ -1332,6 +1545,9 @@ int main(int argc, char** argv) {
     const Game& g = games[i];
     starting_i = i;
     message.clear();
+#ifdef _WIN32
+    child_window_exe = nullptr;
+#endif
     if (g.store) {   // not installed: its Steam store page
       const std::string url = std::string("steam://store/") + g.target;
       if (std::getenv("LAUNCHER_DRY_URL")) {
@@ -1364,17 +1580,19 @@ int main(int argc, char** argv) {
       if (!sg && UnderWine() && _wcsicmp(exe.parent_path().filename().c_str(), L"Win10") == 0 &&
           fs::exists(exe.parent_path().parent_path() / "Win7-8" / exe.filename(), ec))
         exe = exe.parent_path().parent_path() / "Win7-8" / exe.filename();   // (its music plays under Proton)
+      // Under Wine the helper DLL next to it is used only with a native-first setting: Wine's registry entry for this
+      // program (the environment way never reached a game on the Deck, see WineAppOverride).
+      std::string wine_log;
+      for (const wchar_t* dll : sg ? std::vector<const wchar_t*>{L"d3d9"}
+                                   : std::vector<const wchar_t*>{L"xinput1_3", L"xinput1_4"})
+        wine_log += WineAppOverride(exe.filename().c_str(), dll, L"native,builtin");
       if (std::getenv("LAUNCHER_DRY_URL")) {   // tests: don't really start it
-        std::fprintf(stderr, "launcher: would run %s\n", PathUtf8(exe).c_str());
+        std::fprintf(stderr, "%slauncher: would run %s\n", wine_log.c_str(), PathUtf8(exe).c_str());
         return;
       }
       starting = std::string("STARTING ") + g.title + "...";
       draw_starting();
-      // Under Wine the helper DLL is only used with a native-first override; a program we start inherits it.
-      const wchar_t* var = L"WINEDLLOVERRIDES";
-      wchar_t old[512] = {};
-      const bool had = GetEnvironmentVariableW(var, old, 512) > 0;
-      if (UnderWine()) SetEnvironmentVariableW(var, sg ? L"d3d9=n,b" : L"xinput1_3,xinput1_4=n,b");
+      WineOverride wine(sg ? L"d3d9=n,b" : L"xinput1_3,xinput1_4=n,b");   // (as well; harmless)
       AllowSetForegroundWindow(ASFW_ANY);
       STARTUPINFOW si{};
       si.cb = sizeof(si);
@@ -1382,7 +1600,6 @@ int main(int argc, char** argv) {
       std::wstring cmd = L"\"" + exe.wstring() + L"\"";
       const std::wstring dir = exe.parent_path().wstring();
       const bool ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi);
-      if (UnderWine()) SetEnvironmentVariableW(var, had ? old : nullptr);
       if (!ok) {
         starting.clear();
         message = std::string("could not start ") + PathUtf8(exe.filename());
@@ -1428,6 +1645,81 @@ int main(int argc, char** argv) {
           bg_ok = false;   // the pad is the game's now
         }
       }
+      return;
+    }
+    if (std::strcmp(g.id, "txk") == 0 && TxkPcChosen()) {   // the 2015 PC beta: Frogacuda's launcher (monitor / VR)
+      const bool vr = TxkVersion() == "vr";
+      const fs::path dir = FindTxkPc(base), exe = dir / "TxKLauncher.exe";
+      // (both modes share the data folder: one save; VR renders through his txk_openxr_probe.exe host)
+      std::wstring cmd = L"\"" + exe.wstring() + L"\" --launch " + (vr ? L"vr" : L"monitor") + L" --source \"" + dir.wstring() +
+                         L"\" --data-dir \"" + (udir / "txk_pc").wstring() + L"\"";
+      // The settings its menu keeps for the next start (src\txkpc\txkpc_helper.cpp): the halo and the game speed.
+      const fs::path own = udir / "txkpc_settings.txt";
+      if (FileSetting(own, "halo", "t4k") == "original" && fs::exists(dir / "Assets" / "TheDot64.dds"))
+        cmd += L" --halo \"" + (dir / "Assets" / "TheDot64.dds").wstring() + L"\"";
+      if (FileSetting(own, "gameplay_hz", "60") == "75") cmd += L" --gameplay-hz 75";
+      // Our helper (the menu on Back, the bindings, the volume): xinput1_3.dll into the game copy his launcher makes
+      // there (it leaves other files alone); the game loads it from its own folder.
+      // userdata\logs\txk_pc_start.log: what this start did (the Deck showed no menu and nothing told why).
+      std::string start_log;
+      {
+        std::error_code ec;
+        const fs::path helper = base / "txkpc" / "xinput1_3.dll", game_dir = udir / "txk_pc" / "Game";
+        start_log += "helper " + PathUtf8(helper) + (fs::exists(helper, ec) ? " found\n" : " NOT FOUND\n");
+        if (fs::exists(helper, ec) && !std::getenv("LAUNCHER_DRY_URL")) {   // (tests: nothing written)
+          fs::create_directories(game_dir, ec);
+          fs::copy_file(helper, game_dir / "xinput1_3.dll", fs::copy_options::overwrite_existing, ec);
+          if (ec) std::fprintf(stderr, "launcher: TxK PC beta helper not copied: %s\n", ec.message().c_str());
+          start_log += "copied to " + PathUtf8(game_dir / "xinput1_3.dll") + ": " + (ec ? ec.message() : "ok") + "\n";
+        }
+      }
+      // Under Wine (the Deck) Wine's own xinput1_3 would be used, not our helper: no menu (owner, 2026-12-04).
+      WineOverride wine(L"xinput1_3=n,b");
+      // ... which didn't reach the game on the Deck: Wine's registry setting for its programs does (the game, and the
+      // fixed-base copy the helper restarts it as)
+      for (const wchar_t* game_exe : {L"TxK-Desktop.exe", L"TxK-Desktop.fixed.exe", L"TxK-Stereo-Capture.exe"})
+        start_log += WineAppOverride(game_exe, L"xinput1_3", L"native,builtin");
+      {
+        start_log += std::string("under Wine: ") + (UnderWine() ? "yes" : "no") + "\n";
+        std::vector<wchar_t> d(32768);
+        if (GetEnvironmentVariableW(L"WINEDEBUG", d.data(), DWORD(d.size())) > 0)
+          start_log += "WINEDEBUG=" + PathUtf8(fs::path(d.data())) + "\n";
+        std::vector<wchar_t> b(32768);
+        if (GetEnvironmentVariableW(L"WINEDLLOVERRIDES", b.data(), DWORD(b.size())) > 0)
+          start_log += "WINEDLLOVERRIDES=" + PathUtf8(fs::path(b.data())) + "\n";
+        else
+          start_log += "WINEDLLOVERRIDES not set\n";
+        start_log += "run " + PathUtf8(fs::path(cmd)) + "\n";
+        std::error_code ec;
+        fs::create_directories(udir / "logs", ec);
+        if (std::FILE* f = _wfopen((udir / "logs" / "txk_pc_start.log").c_str(), L"wb")) {
+          std::fwrite(start_log.data(), 1, start_log.size(), f);
+          std::fclose(f);
+        }
+      }
+      if (std::getenv("LAUNCHER_DRY_URL")) {   // tests: don't really start it
+        std::fprintf(stderr, "launcher: would run %s\n", PathUtf8(fs::path(cmd)).c_str());
+        return;
+      }
+      starting = std::string("STARTING ") + g.title + "...";
+      draw_starting();
+      AllowSetForegroundWindow(ASFW_ANY);
+      STARTUPINFOW si{};
+      si.cb = sizeof(si);
+      PROCESS_INFORMATION pi{};
+      const std::wstring wdir = dir.wstring();
+      if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, wdir.c_str(), &si, &pi)) {
+        starting.clear();
+        message = "could not start TxKLauncher.exe";
+        return;
+      }
+      CloseHandle(pi.hThread);
+      child = pi.hProcess;   // (it waits for the game and ends with it)
+      // its patched copy of the game, whose window comes to the front (in VR the picture is in the headset; the pad
+      // is read through XInput, which needs no focus)
+      child_window_exe = vr ? L"TxK-Stereo-Capture.exe" : L"TxK-Desktop.exe";
+      child_started = SDL_GetTicksNS();
+      child_pushed = 0;
       return;
     }
 #endif
@@ -1537,6 +1829,11 @@ int main(int argc, char** argv) {
     (void)kbd;
     (void)input_locked;
 #endif
+  };
+  // X / F: the selected entry's web page (TxK's PC beta: Frogacuda's repo), in the browser
+  auto open_page = [&] {
+    if (sel < 0 || sel >= int(games.size()) || games[sel].page.empty()) return;
+    message = SDL_OpenURL(games[sel].page.c_str()) ? "opening " + games[sel].page : "could not open " + games[sel].page;
   };
   auto steam_button = [&] {
     message.clear();
@@ -1722,8 +2019,29 @@ int main(int argc, char** argv) {
     if (ask != Ask::None || disc_question(i)) return;
     go(i);
   };
-  // UP / DOWN: the selected game's variant (Space Giraffe's flavour).
-  auto variant = [&](int) {
+  // UP / DOWN: the selected game's variant (Space Giraffe's flavour; TxK: PS Vita / the 2015 PC beta on Windows;
+  // arcade Tempest: rev 3 / Tempest Tubes).
+  auto variant = [&](int d) {
+    if (std::strcmp(games[sel].id, "t81") == 0) {   // rev 3 / Tempest Tubes (t81's own setting)
+      SaveFileSetting(T81Settings(udir), "version", T81Version(udir) == "temptube" ? "tempest" : "temptube");
+      reload_games();
+      message.clear();
+      return;
+    }
+#ifdef _WIN32
+    if (std::strcmp(games[sel].id, "txk") == 0 && !games[sel].variant.empty()) {
+      std::vector<std::string> versions = {"vita", "pc"};
+      if (OpenXrRuntime() || TxkVersion() == "vr") versions.push_back("vr");
+      const int n = int(versions.size());
+      const int at = int(std::find(versions.begin(), versions.end(), TxkVersion()) - versions.begin());
+      settings::Save("txk_version", versions[((at + (d < 0 ? -1 : 1)) % n + n) % n]);
+      reload_games();
+      message.clear();
+      return;
+    }
+#else
+    (void)d;
+#endif
     if (games[sel].kind != Kind::Steam || std::strcmp(games[sel].target, kSteamAppSG) != 0) return;
     settings::Save("sg_flavour", settings::Str("sg_flavour", "acid") == "acid" ? "nuxx" : "acid");
     lview::SetEntries(ViewEntries(games));
@@ -1875,8 +2193,20 @@ int main(int argc, char** argv) {
       } else {
         // Its window to the front when it appears, and once more a second later (after it goes fullscreen).
         const uint64_t t = SDL_GetTicksNS() - child_started;
+        auto game_window = [&]() -> HWND {
+          if (!child_window_exe) return FindProcessWindow(GetProcessId(child));
+          // (the TxK PC beta's helper may run the game from a copy beside it: TxK-Desktop.fixed.exe)
+          std::wstring fixed(child_window_exe);
+          fixed.insert(fixed.size() - 4, L".fixed");
+          HANDLE p = FindProcess(fixed.c_str());
+          if (!p) p = FindProcess(child_window_exe);
+          if (!p) return nullptr;
+          const HWND w = FindProcessWindow(GetProcessId(p));
+          CloseHandle(p);
+          return w;
+        };
         if (child_pushed < 2 && t < 20000000000ull && (child_pushed == 0 || t > child_first_push + 1000000000ull)) {
-          if (HWND h = FindProcessWindow(GetProcessId(child))) {
+          if (HWND h = game_window()) {
             const BOOL ok = SetForegroundWindow(h);
             if (autostart >= 0)
               std::fprintf(stderr, "launcher: game window to the front at %.2f s: %s, foreground is %s\n", t / 1e9,
@@ -1889,7 +2219,7 @@ int main(int argc, char** argv) {
         // Never taken from another program the player switched to.
         const uint64_t now = SDL_GetTicksNS();
         if (t < 30000000000ull && now - last_push > 500000000ull && GetForegroundWindow() == me) {
-          if (HWND h = FindProcessWindow(GetProcessId(child))) {
+          if (HWND h = game_window()) {
             last_push = now;
             const BOOL ok = SetForegroundWindow(h);
             if (autostart >= 0)
@@ -2063,6 +2393,7 @@ int main(int argc, char** argv) {
           case SDL_SCANCODE_DOWN: variant(1); break;
           case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: request_start(sel); break;
           case SDL_SCANCODE_S: if (launcher_util::IsSteamShortcutKey(e)) steam_button(); break;
+          case SDL_SCANCODE_F: open_page(); break;
           case SDL_SCANCODE_ESCAPE: if (!e.key.repeat && pending < 0) open_menu(); break;
           default: break;
         }
@@ -2074,6 +2405,7 @@ int main(int argc, char** argv) {
           case SDL_GAMEPAD_BUTTON_DPAD_DOWN: variant(1); break;
           case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_START: request_start(sel); break;
           case SDL_GAMEPAD_BUTTON_NORTH: steam_button(); break;
+          case SDL_GAMEPAD_BUTTON_WEST: open_page(); break;
           case SDL_GAMEPAD_BUTTON_EAST: running = false; break;
           case SDL_GAMEPAD_BUTTON_BACK: if (pending < 0) open_menu(); break;
           default: break;
@@ -2253,6 +2585,7 @@ int main(int argc, char** argv) {
       menu::DrawToast(ren, ow, oh, SDL_GetTicksNS());
     }
     ++frames;
+    if (press_down && frames == 1) variant(1);
     if (press_start && frames == 2) request_start(sel);
     if (!menu_action.empty() && frames == 2) {
       if (menu_action == "open-game-dir") {

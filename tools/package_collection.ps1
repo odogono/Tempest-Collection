@@ -35,6 +35,8 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { Write-Error "Tempest 4000 helper build failed: see $build\t4k_helper_build.log" }
     cmd /c "`"$repo\tools\build_sg_helper.bat`" > `"$build\sg_helper_build.log`" 2>&1"
     if ($LASTEXITCODE -ne 0) { Write-Error "Space Giraffe helper build failed: see $build\sg_helper_build.log" }
+    cmd /c "`"$repo\tools\build_txkpc_helper.bat`" > `"$build\txkpc_helper_build.log`" 2>&1"
+    if ($LASTEXITCODE -ne 0) { Write-Error "TxK PC beta helper build failed: see $build\txkpc_helper_build.log" }
 }
 
 # The play folder's own userdata (settings and saves made while playing it) is kept: set aside here, put back below.
@@ -50,6 +52,9 @@ foreach ($d in @("", "game", "system", "userdata")) { New-Item -ItemType Directo
 
 # Programs and cores.
 Copy-Item (Join-Path $build "tempest.exe") (Join-Path $dist "TempestCollection.exe")
+# TxK's 2015 PC beta helper (src\txkpc: the menu, bindings, volume): the launcher copies it into the game copy.
+New-Item -ItemType Directory -Force (Join-Path $dist "txkpc") | Out-Null
+Copy-Item (Join-Path $build "txkpc\xinput1_3.dll") (Join-Path $dist "txkpc")
 # libsndfile (LGPL, loaded at run time) for the launcher's Tempest 3000 disc compression (.iso -> .nuz), with its licence.
 Copy-Item (Join-Path $build "libsndfile_x64.dll") $dist
 Copy-Item (Join-Path $build "COPYING") (Join-Path $dist "libsndfile COPYING.txt")
@@ -57,7 +62,7 @@ Copy-Item (Join-Path $build "COPYING") (Join-Path $dist "libsndfile COPYING.txt"
 $panels = Join-Path $repo "art\panels"
 if (Test-Path $panels) {
     New-Item -ItemType Directory -Force (Join-Path $dist "art") | Out-Null
-    foreach ($id in @("t81", "t2k", "t3k", "sg", "txk", "t4k", "more")) {
+    foreach ($id in @("t81", "t2k", "t3k", "sg", "txk", "txk_pc", "t4k", "more")) {
         foreach ($f in @("$id.png", "${id}_logo.png")) {
             if (Test-Path (Join-Path $panels $f)) { Copy-Item (Join-Path $panels $f) (Join-Path $dist "art") }
         }
@@ -124,10 +129,22 @@ The Tempest Collection comes without any games. Put your own copies in this fold
                                                   file, or work.bin / a .rif); TxK also needs the PS Vita firmware:
                                                   see ..\vita_firmware\
 
+TxK's 2015 PC beta is already here (TxK VR Demo\: the January 2015 TxK VR demo with Frogacuda's TxKLauncher, his
+gift to the project - github.com/Frogacuda/TxK-VR-Demo-OpenXR-and-2D-Mod). UP / DOWN on the TxK entry chooses it.
+
 The launcher greys out a game until its files are here, and says what it is looking for.
 Space Giraffe and Tempest 4000 are not files: install them in Steam, or anywhere else (Amazon Games, GOG: the
 launcher finds them, or choose the game's program in its settings: "Games from outside Steam").
 "@ | Set-Content -Encoding ascii (Join-Path $dist "game\PUT YOUR GAMES HERE.txt")
+    # TxK's 2015 PC beta SHIPS (owner, 2026-12-04: the free January 2015 demo, a historical artefact, with Frogacuda's
+    # TxKLauncher - his gift; his repo carries both): the installed demo folder, without the installer's uninstall.exe.
+    $txkPcSrc = Join-Path $repo "TxK VR Demo"
+    if (-not (Test-Path (Join-Path $txkPcSrc "TxKLauncher.exe"))) { Write-Error "the release needs $txkPcSrc (the demo + TxKLauncher.exe)" }
+    Get-ChildItem $txkPcSrc -Recurse -File | Where-Object { $_.Name -ne "uninstall.exe" } | ForEach-Object {
+        $to = Join-Path $dist ("game\TxK VR Demo\" + $_.FullName.Substring($txkPcSrc.Length + 1))
+        New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+        Copy-Item $_.FullName $to
+    }
     $vf = Join-Path $dist "vita_firmware"
     New-Item -ItemType Directory -Force $vf | Out-Null
 @"
@@ -155,7 +172,9 @@ if (Test-Path $t3kNuz) { Link-Game $t3kNuz "Tempest 3000.nuz"; $t3kDisc = "Tempe
 else { Link-Game (Join-Path $repo "Nuance_067\Tempest 3000.iso") "Tempest 3000.iso"; $t3kDisc = "Tempest 3000.iso" }
 Link-Game (Join-Path $repo "tempest.zip") "tempest.zip"
 $txk = Join-Path $repo "PCSB00494"
-Get-ChildItem $txk -Recurse -File | ForEach-Object {
+$txkPc = Join-Path $repo "TxK VR Demo"   # TxK's 2015 PC beta + Frogacuda's TxKLauncher.exe (UP / DOWN on TxK)
+if (-not (Test-Path (Join-Path $txkPc "TxKLauncher.exe"))) { Write-Warning "missing: $txkPc\TxKLauncher.exe" }
+@($txk, $txkPc) | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -File } | ForEach-Object {
     $rel = $_.FullName.Substring($repo.Length + 1)
     $to = Join-Path $dist "game\$rel"
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
@@ -268,7 +287,8 @@ $texts = @(
     @("MAME (libretro) - COPYING.txt", "mame-libretro\COPYING"),
     @("Vita3K (libretro) - COPYING.txt", "vita3k-libretro\COPYING.txt"),
     @("SDL 3 - LICENSE.txt", "SDL\LICENSE.txt"),
-    @("libsndfile - COPYING.txt", "libsndfile\COPYING")
+    @("libsndfile - COPYING.txt", "libsndfile\COPYING"),
+    @("miniz - LICENSE.txt", "miniz\LICENSE")
 )
 foreach ($t in $texts) { Copy-Item (Join-Path $tp $t[1]) (Join-Path $lic $t[0]) }
 foreach ($core in @("mame-libretro", "vita3k-libretro")) {
@@ -307,6 +327,7 @@ $gamesText = @"
   SPACE GIRAFFE               your copy (Steam, or elsewhere); "Space Giraffe helper\" sets it up
   TxK (PS Vita)               Vita3K              game\PCSB00494\  (or a .pkg + its licence)
                                                   + the PS Vita firmware in vita_firmware\
+  TxK (2015 PC beta)          Frogacuda's TxKLauncher   game\TxK VR Demo\  (UP / DOWN on TxK)
   TEMPEST 4000                your copy (Steam, Amazon, GOG...); "Tempest 4000 helper\" skips its
                               video-mode window and starts at the screen's own mode (see its README)
 
@@ -323,6 +344,7 @@ $gamesText = @"
   TEMPEST 3000 (Nuon)         Native reconstruction              game\$t3kDisc
   SPACE GIRAFFE               your copy (Steam, or elsewhere); "Space Giraffe helper\" sets it up
   TxK (PS Vita)               Vita3K              game\PCSB00494\  (firmware already installed in system\vita3k)
+  TxK (2015 PC beta)          Frogacuda's TxKLauncher   game\TxK VR Demo\  (UP / DOWN on TxK)
   TEMPEST 4000                your copy (Steam, Amazon, GOG...); "Tempest 4000 helper\" skips its
                               video-mode window and starts at the screen's own mode (see its README)
 
@@ -356,6 +378,13 @@ STEAM DECK (desktop mode, then play in game mode):
       logo           right-click the banner again > Set Custom Logo > logo.png (right-click > Adjust Logo Position)
       icon           Properties > the square icon next to the name > icon_256.png
 
+MAC (CrossOver 24 or later):
+ 1. Unzip, and put your game files in game\ (or later: the bottle's "Open C: Drive" > Tempest Collection > game).
+ 2. Double-click "Install in CrossOver.tie" (CrossOver marks it "Untrusted": it is not from CodeWeavers' list)
+    and click Install. When CrossOver asks for the installer, choose this folder.
+ 3. Start Tempest Collection from its bottle in CrossOver. (Running TempestCollection.exe directly works too,
+    but CrossOver will not keep a launcher for it.)
+
 PAD (each game's menu can remap its buttons)
  Launcher: left / right choose, up / down Space Giraffe's flavour (Acid / Nuxx), A start, Y Steam, B quit.
  Tempest (1981): left stick / d-pad spin, A / RT fire, B / RB / X Superzapper, Y coin, Start start.
@@ -367,6 +396,8 @@ PAD (each game's menu can remap its buttons)
       touch the screen (or click) for the touchscreen.
  Back (View) = the game's settings in every game (the game pauses).
 "@ | Set-Content -Encoding ascii (Join-Path $dist "README.txt")
+# CrossOver (Mac): a CrossTie profile that copies this folder into a bottle and adds a launcher (README.txt "MAC").
+Copy-Item (Join-Path $repo "res\crossover\TempestCollection.tie") (Join-Path $dist "Install in CrossOver.tie")
 
 $files = Get-ChildItem $dist -Recurse -File
 $top = [double](($files | Where-Object { $_.DirectoryName -eq $dist } | Measure-Object Length -Sum).Sum)
@@ -382,9 +413,16 @@ if ($Release) {
     # Safety: nothing of the owner's may be in a public package.
     $bad = $files | Where-Object { $_.Extension -in @(".jag", ".j64", ".rom", ".iso", ".mdf", ".mds", ".nuz", ".chd", ".pup",
                                                        ".state", ".eeprom", ".bak") -or $_.Name -eq "tempest.zip" -or
-                                   $_.Name -eq "eboot.bin" -or $_.FullName -match "\\system\\vita3k\\" -or
+                                   $_.Name -eq "eboot.bin" -or $_.Name -eq "uninstall.exe" -or $_.FullName -match "\\system\\vita3k\\" -or
                                    $_.FullName -match "\\userdata\\" }
     if ($bad) { $bad | ForEach-Object { Write-Host "  NOT ALLOWED: $($_.FullName)" }; Write-Error "game or owner files in the release" }
+    # TxK's PC beta: the demo exactly as released (Frogacuda's launcher checks the same hash), nothing of a play
+    $demo = Join-Path $dist "game\TxK VR Demo\TxK-DK2.exe"
+    if (-not (Test-Path $demo) -or (Get-FileHash $demo -Algorithm SHA256).Hash -ne "6D5ED0CC9C99F91ABA064D587B4648F8C8A7435CFF1245492C77D01261BECCC0") {
+        Write-Error "game\TxK VR Demo\TxK-DK2.exe missing or not the January 2015 demo"
+    }
+    $stray = $files | Where-Object { $_.FullName -match "\\TxK VR Demo\\" -and ($_.Extension -in @(".log", ".state", ".dat") -or $_.Name -like "txkpc*") }
+    if ($stray) { $stray | ForEach-Object { Write-Host "  NOT ALLOWED: $($_.FullName)" }; Write-Error "play files in game\TxK VR Demo" }
     $zip = Join-Path $repo ("dist\TempestCollection-{0}.zip" -f (Get-Date -Format "yyyy-MM-dd"))
     . (Join-Path $PSScriptRoot "zip_folder.ps1")
     Write-ZipFolder $dist $zip
