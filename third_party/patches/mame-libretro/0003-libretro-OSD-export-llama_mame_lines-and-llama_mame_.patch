@@ -1,6 +1,6 @@
-From 58bb38a8a826b2e3f40b94f7dde8e88b7242559e Mon Sep 17 00:00:00 2001
+From 8d3a3860b756049f91ec64d463b0954c58bbe66b Mon Sep 17 00:00:00 2001
 From: Alex Veenendaal <7692+odogono@users.noreply.github.com>
-Date: Thu, 3 Dec 2026 11:51:48 +0000
+Date: Sat, 5 Dec 2026 11:15:33 +0000
 Subject: [PATCH] libretro OSD: export llama_mame_lines and llama_mame_ram
  portably on macOS/POSIX
 
@@ -11,6 +11,7 @@ Subject: [PATCH] libretro OSD: export llama_mame_lines and llama_mame_ram
  3 files changed, 15 insertions(+), 3 deletions(-)
 
 diff --git a/src/osd/libretro/libretro-internal/libretro.cpp b/src/osd/libretro/libretro-internal/libretro.cpp
+index 85cf1968..2f10d5cb 100644
 --- a/src/osd/libretro/libretro-internal/libretro.cpp
 +++ b/src/osd/libretro/libretro-internal/libretro.cpp
 @@ -1067,7 +1067,13 @@ unsigned retro_get_region (void) { return RETRO_REGION_NTSC; }
@@ -29,6 +30,7 @@ diff --git a/src/osd/libretro/libretro-internal/libretro.cpp b/src/osd/libretro/
     if (!mame_machine_manager::instance() || !mame_machine_manager::instance()->machine())
        return NULL;
 diff --git a/src/osd/libretro/libretro-internal/link.T b/src/osd/libretro/libretro-internal/link.T
+index b0c262db..d01e7f49 100644
 --- a/src/osd/libretro/libretro-internal/link.T
 +++ b/src/osd/libretro/libretro-internal/link.T
 @@ -1,5 +1,5 @@
@@ -39,6 +41,7 @@ diff --git a/src/osd/libretro/libretro-internal/link.T b/src/osd/libretro/libret
  };
  
 diff --git a/src/osd/libretro/window.cpp b/src/osd/libretro/window.cpp
+index d7739854..653711ae 100644
 --- a/src/osd/libretro/window.cpp
 +++ b/src/osd/libretro/window.cpp
 @@ -61,7 +61,13 @@ static int svg_height;
@@ -58,3 +61,4 @@ diff --git a/src/osd/libretro/window.cpp b/src/osd/libretro/window.cpp
  	if (target_w) *target_w = g_llama_target[0];
 -- 
 2.54.0 (Apple Git-157)
+

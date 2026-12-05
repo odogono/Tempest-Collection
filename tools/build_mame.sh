@@ -72,6 +72,8 @@ if [ "$OS" = "Darwin" ]; then
   for sym in _retro_run _llama_mame_lines _llama_mame_ram; do
     if ! printf '%s\n' "$SYMS" | grep -qE "[[:space:]]${sym}\$"; then
       echo "error: $CORE is missing required exported symbol ${sym}" >&2
+      echo "hint: if third_party/mame-libretro is an older checkout, re-fetch and rebuild:" >&2
+      echo "      rm -rf third_party/mame-libretro && bash tools/get_third_party.sh mame && bash tools/build_mame.sh" >&2
       exit 1
     fi
   done

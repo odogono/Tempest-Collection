@@ -105,9 +105,10 @@ where it goes.
 
 Tempest 3000 needs only its disc image: no Nuon BIOS and no emulator (the game runs as native C++).
 
-TxK's 2015 PC beta is the one game that comes with the release (`game\TxK VR Demo\`: the free January 2015 demo with
-Frogacuda's TxKLauncher, his gift to the project). Up / down on the TxK panel chooses PS VITA or PC BETA (and PC BETA
-VR when a VR headset's OpenXR runtime is set up).
+TxK's 2015 PC beta (Windows / Steam Deck only) is the one game that comes with the Windows release
+(`game\TxK VR Demo\`: the free January 2015 demo with Frogacuda's TxKLauncher, his gift to the project). On Windows
+and Steam Deck, up / down on the TxK panel chooses PS VITA or PC BETA (and PC BETA VR when a VR headset's OpenXR
+runtime is set up). On native macOS, TxK runs only as the PS Vita version via Vita3K.
 
 ### Requirements
 

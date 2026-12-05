@@ -205,7 +205,12 @@ SDL_Scancode NewKey() {
   SDL_Scancode found = SDL_SCANCODE_UNKNOWN;
   for (int k = SDL_SCANCODE_A; k < SDL_SCANCODE_COUNT; ++k) {
     const bool down = Down(SDL_Scancode(k));
-    if (down && !was[k] && found == SDL_SCANCODE_UNKNOWN && k != SDL_SCANCODE_ESCAPE &&
+    const bool ignored = k == SDL_SCANCODE_ESCAPE
+#ifdef __APPLE__
+                         || k == SDL_SCANCODE_LGUI || k == SDL_SCANCODE_RGUI
+#endif
+        ;
+    if (down && !was[k] && found == SDL_SCANCODE_UNKNOWN && !ignored &&
         SDL_GetScancodeName(SDL_Scancode(k))[0])
       found = SDL_Scancode(k);
     was[k] = down;
