@@ -98,10 +98,11 @@ bool EnsureAndOpenDirectory(const std::filesystem::path& dir, OpenDirFn&& open_d
 }
 
 // Returns true when an SDL_EVENT_WINDOW_FOCUS_GAINED in the main loop should rescan game/firmware folders.
-// Skipped while a child game process, a Tempest 3000 compression prompt/job, or a launch warp is active;
+// Skipped while a child game process, a Tempest 3000 compression prompt/job, a launch warp, or an import is active;
 // allowed while browsing the picker, Settings menu, or MORE LLAMASOFT list.
-inline bool ShouldRescanOnFocusGain(bool child_active, bool t3k_prompt_or_job_active, bool launch_warp_active) {
-  return !child_active && !t3k_prompt_or_job_active && !launch_warp_active;
+inline bool ShouldRescanOnFocusGain(bool child_active, bool t3k_prompt_or_job_active, bool launch_warp_active,
+                                    bool import_active = false) {
+  return !child_active && !t3k_prompt_or_job_active && !launch_warp_active && !import_active;
 }
 
 // Snapshot of each game's readiness/reveal state for detecting changes across a focus-gain reload_games().

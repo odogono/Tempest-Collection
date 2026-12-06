@@ -191,6 +191,12 @@ if(BUILD_TESTING)
   target_compile_definitions(launcher_util_test PRIVATE _CRT_SECURE_NO_WARNINGS)
   add_test(NAME launcher_util COMMAND launcher_util_test)
 
+  add_executable(launcher_import_test tests/launcher_import_test.cpp)
+  target_include_directories(launcher_import_test PRIVATE src)
+  target_link_libraries(launcher_import_test PRIVATE SDL3::SDL3-static)
+  target_compile_definitions(launcher_import_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME launcher_import COMMAND launcher_import_test)
+
   add_executable(app_icon_test tests/app_icon_test.cpp)
   target_include_directories(app_icon_test PRIVATE src)
   target_link_libraries(app_icon_test PRIVATE SDL3::SDL3-static)

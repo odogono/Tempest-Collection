@@ -55,6 +55,7 @@
 #include "app_icon.h"
 #include "fullscreen_util.h"
 #include "macos_dock_identity.h"
+#include "launcher_import.h"
 #include "launcher_sound.h"
 #include "launcher_util.h"
 #include "launcher_view.h"
@@ -1297,7 +1298,27 @@ bool HasGamepad() {
 
 // The launcher menu's own actions (menu::Update returns them).
 enum LauncherAction : int { kCompressDisc = menu::kGameAction, kDeleteIso, kAskDiscAgain, kOpenGameDir,
-                            kOpenFirmwareDir, kPickSG, kPickT4K, kSteamSG, kSteamT4K };
+                            kOpenFirmwareDir, kImportFiles, kImportTxkFolder, kPickSG, kPickT4K, kSteamSG, kSteamT4K };
+
+// Native file/folder import dialog answer (SDL invokes the callback on its own thread).
+struct ImportPick {
+  std::mutex lock;
+  std::vector<fs::path> paths;
+  bool done = false;
+  bool active = false;
+};
+ImportPick g_import_pick;
+void SDLCALL OnImportPicked(void*, const char* const* files, int) {
+  std::lock_guard<std::mutex> hold(g_import_pick.lock);
+  g_import_pick.paths.clear();
+  if (files) {
+    for (int i = 0; files[i]; ++i) {
+      if (*files[i]) g_import_pick.paths.push_back(Utf8Path(files[i]));
+    }
+  }
+  g_import_pick.done = true;
+  g_import_pick.active = false;
+}
 
 #ifdef _WIN32
 // The file dialog's answer (SDL calls back on its own thread): the chosen program, read by the main loop.
@@ -2069,6 +2090,8 @@ int main(int argc, char** argv) {
     p.Choice("Background motion", "motion", {"full", "reduced", "still"}, {"Full", "Reduced", "Still"});
     p.Choice("Hide games that can't start here", "hide_missing", {"0", "1"}, {"Off", "On"});
     p.Header("GAME FILES");
+    p.Button("Import game or firmware file...", kImportFiles, true);
+    p.Button("Import TxK game folder...", kImportTxkFolder, true);
     p.Button(launcher_util::OpenFolderMenuLabel(launcher_util::RevealKind::GameFolder), kOpenGameDir, true);
     p.Button(launcher_util::OpenFolderMenuLabel(launcher_util::RevealKind::FirmwareFolder), kOpenFirmwareDir, true);
     p.Header("TEMPEST 3000 DISC");
@@ -2138,6 +2161,63 @@ int main(int argc, char** argv) {
     const bool on = !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN);
     SDL_SetWindowFullscreen(win, on);
     settings::Save("fullscreen", on ? "1" : "0");
+  };
+  std::unique_ptr<launcher_import::Job> import_job;
+  bool drop_in_batch = false;
+  std::vector<fs::path> drop_batch;
+  auto is_child_active = [&]() -> bool {
+#ifdef _WIN32
+    return child != nullptr || steam_wait != nullptr || (deck_exe != nullptr && deck_seen);
+#else
+    return child_proc != nullptr;
+#endif
+  };
+  auto start_import = [&](std::vector<fs::path> paths) {
+    if (paths.empty()) return;
+    if (!launcher_import::CanAcceptImport(is_child_active(), ask != Ask::None || job != nullptr, pending >= 0,
+                                          import_job != nullptr)) {
+      message = "Finish the current task before importing files";
+      if (menu::IsOpen()) menu::Toast(message, SDL_GetTicksNS());
+      return;
+    }
+    const fs::path target_game_dir = path_util::ActiveGameDir(app);
+    const fs::path target_firmware_dir = path_util::ActiveFirmwareDir(app);
+    launcher_import::BatchPlan plan = launcher_import::PlanBatch(paths, target_game_dir, target_firmware_dir);
+    if (plan.copy_count == 0) {
+      const launcher_import::ImportResult res =
+          launcher_import::ExecuteBatch(plan, target_game_dir, target_firmware_dir);
+      message = res.summary;
+      if (menu::IsOpen()) menu::Toast(res.summary, SDL_GetTicksNS());
+      return;
+    }
+    import_job = std::make_unique<launcher_import::Job>();
+    launcher_import::StartJob(import_job.get(), std::move(plan), target_game_dir, target_firmware_dir,
+                              SDL_GetTicksNS());
+    message.clear();
+  };
+  auto open_import_dialog = [&](bool folder) {
+    if (!launcher_import::CanAcceptImport(is_child_active(), ask != Ask::None || job != nullptr, pending >= 0,
+                                          import_job != nullptr)) {
+      message = "Finish the current task before importing files";
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> hold(g_import_pick.lock);
+      if (g_import_pick.active) return;
+      g_import_pick.paths.clear();
+      g_import_pick.done = false;
+      g_import_pick.active = true;
+    }
+    SDL_ShowCursor();
+    if (folder) {
+      SDL_ShowOpenFolderDialog(OnImportPicked, nullptr, win, nullptr, false);
+    } else {
+      static const SDL_DialogFileFilter filters[] = {
+          {"Game & Vita Firmware files", "zip;jag;j64;rom;iso;mdf;img;nuz;pkg;zrif;rif;bin;pup"},
+          {"All files", "*"},
+      };
+      SDL_ShowOpenFileDialog(OnImportPicked, nullptr, win, filters, 2, nullptr, true);
+    }
   };
   while (running) {
 #ifdef _WIN32
@@ -2325,18 +2405,28 @@ int main(int argc, char** argv) {
       if (e.type == SDL_EVENT_QUIT) running = false;
       else if (handle_window_focus(e)) {
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
-          const bool child_active =
-#ifdef _WIN32
-              child != nullptr || steam_wait != nullptr || (deck_exe != nullptr && deck_seen);
-#else
-              child_proc != nullptr;
-#endif
-          if (launcher_util::ShouldRescanOnFocusGain(child_active, ask != Ask::None || job != nullptr, pending >= 0)) {
+          if (launcher_util::ShouldRescanOnFocusGain(is_child_active(), ask != Ask::None || job != nullptr,
+                                                     pending >= 0, import_job != nullptr)) {
             const auto before = snapshot_games();
             reload_games();
             look_at_disc();
             if (launcher_util::GameStatusesChanged(before, snapshot_games())) message.clear();
           }
+        }
+      }
+      else if (e.type == SDL_EVENT_DROP_BEGIN) {
+        drop_in_batch = true;
+        drop_batch.clear();
+      }
+      else if (e.type == SDL_EVENT_DROP_FILE) {
+        if (e.drop.data && *e.drop.data) drop_batch.push_back(Utf8Path(e.drop.data));
+      }
+      else if (e.type == SDL_EVENT_DROP_COMPLETE) {
+        drop_in_batch = false;
+        if (!drop_batch.empty()) {
+          std::vector<fs::path> dropped = std::move(drop_batch);
+          drop_batch.clear();
+          start_import(std::move(dropped));
         }
       }
       else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
@@ -2347,6 +2437,13 @@ int main(int argc, char** argv) {
 #endif
       }
       else if (live && fullscreen_util::IsFullscreenToggleKey(e)) toggle_fullscreen();
+      else if (import_job != nullptr) {   // active background file import: B / Esc cancels
+        const bool key = live && launcher_util::IsPlainKeyDown(e), btn = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && live;
+        if ((key && (e.key.scancode == SDL_SCANCODE_ESCAPE || e.key.scancode == SDL_SCANCODE_BACKSPACE)) ||
+            (btn && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) {
+          import_job->cancel.store(true, std::memory_order_relaxed);
+        }
+      }
       else if (menu::IsOpen()) {   // the menu reads the held state itself (below)
       } else {
         if (live) {
@@ -2422,8 +2519,13 @@ int main(int argc, char** argv) {
       }
       }
     }
+    if (!drop_in_batch && !drop_batch.empty()) {
+      std::vector<fs::path> dropped = std::move(drop_batch);
+      drop_batch.clear();
+      start_import(std::move(dropped));
+    }
 
-    if (menu::IsOpen()) {
+    if (menu::IsOpen() && !import_job) {
       const menu::Nav nav = pad_ours ? menu::ReadNav(FirstPad(), focused ? SDL_GetKeyboardState(nullptr) : nullptr)
                                      : menu::Nav{};
       if (input_locked) menu::SetKeyboardHints(use_keyboard);
@@ -2441,6 +2543,12 @@ int main(int argc, char** argv) {
           break;
         case kOpenFirmwareDir:
           open_folder(launcher_util::RevealKind::FirmwareFolder, path_util::ActiveFirmwareDir(app));
+          break;
+        case kImportFiles:
+          open_import_dialog(false);
+          break;
+        case kImportTxkFolder:
+          open_import_dialog(true);
           break;
 #ifdef _WIN32
         case kPickSG:
@@ -2517,6 +2625,35 @@ int main(int argc, char** argv) {
       }
     }
 #endif
+    {   // files or folder chosen in the import dialog
+      std::vector<fs::path> picked;
+      bool picked_done = false;
+      {
+        std::lock_guard<std::mutex> hold(g_import_pick.lock);
+        if (g_import_pick.done) {
+          g_import_pick.done = false;
+          picked_done = true;
+          picked = std::move(g_import_pick.paths);
+          g_import_pick.paths.clear();
+        }
+      }
+      if (picked_done && !picked.empty()) start_import(std::move(picked));
+    }
+    if (import_job && import_job->finished.load(std::memory_order_acquire)) {
+      if (import_job->worker.joinable()) import_job->worker.join();
+      launcher_import::ImportResult res;
+      {
+        std::lock_guard<std::mutex> lk(import_job->m);
+        res = std::move(import_job->result);
+      }
+      import_job.reset();
+      if (res.any_changed()) {
+        reload_games();
+        look_at_disc();
+      }
+      message = res.summary;
+      if (menu::IsOpen()) menu::Toast(res.summary, SDL_GetTicksNS());
+    }
     if (ask == Ask::Compressing && job && job->phase == 3) {   // the compression finished
       job->worker.join();
       const bool ok = job->ok;
@@ -2578,10 +2715,33 @@ int main(int argc, char** argv) {
                                            : "A  DELETE          B  KEEP IT"));
       }
     }
+    const bool show_import_overlay =
+        import_job && launcher_import::ShouldShowProgressOverlay(
+                          import_job->bytes_total.load(std::memory_order_relaxed), now_ns - import_job->started_ns);
+    if (show_import_overlay) {
+      std::string cur;
+      {
+        std::lock_guard<std::mutex> lk(import_job->m);
+        cur = import_job->current_name;
+      }
+      const uint64_t done_b = import_job->bytes_done.load(std::memory_order_relaxed);
+      const uint64_t tot_b = import_job->bytes_total.load(std::memory_order_relaxed);
+      const float prog = tot_b > 0 ? std::clamp(float(double(done_b) / double(tot_b)), 0.f, 1.f) : 0.f;
+      const bool kbd =
+#ifdef __APPLE__
+          use_keyboard;
+#else
+          false;
+#endif
+      std::vector<std::string> lines;
+      if (!cur.empty()) lines.push_back(cur);
+      if (tot_b > 0) lines.push_back(launcher_import::FormatMb(done_b) + " OF " + launcher_import::FormatMb(tot_b));
+      lview::DrawPrompt(ren, sel, "IMPORTING FILES...", lines, kbd ? "ESC  CANCEL" : "B  CANCEL", prog);
+    }
     {
       int ow = 0, oh = 0;
       SDL_GetRenderOutputSize(ren, &ow, &oh);
-      if (menu::Shown()) menu::Draw(ren, ow, oh);
+      if (menu::Shown() && !show_import_overlay) menu::Draw(ren, ow, oh);
       menu::DrawToast(ren, ow, oh, SDL_GetTicksNS());
     }
     ++frames;
