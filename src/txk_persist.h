@@ -84,11 +84,12 @@ inline std::string ReadParamSfoTitleId(const std::filesystem::path& sfo) {
 }
 
 inline bool HasTxkTitleLayout(const std::filesystem::path& dir) {
-  const std::string leaf = dir.filename().string();
+  const std::filesystem::path clean = CleanDir(dir);
+  const std::string leaf = clean.filename().string();
   if (leaf.rfind(".import-", 0) == 0) return false;
   std::error_code ec;
-  const std::filesystem::path sfo = dir / "sce_sys" / "param.sfo";
-  if (!std::filesystem::exists(dir / "eboot.bin", ec) || !std::filesystem::exists(sfo, ec)) return false;
+  const std::filesystem::path sfo = clean / "sce_sys" / "param.sfo";
+  if (!std::filesystem::exists(clean / "eboot.bin", ec) || !std::filesystem::exists(sfo, ec)) return false;
   const std::string sfo_id = ReadParamSfoTitleId(sfo);
   if (!sfo_id.empty()) return IsTxkTitleId(sfo_id);
   return IsTxkTitleId(leaf);

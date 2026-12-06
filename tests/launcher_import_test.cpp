@@ -202,12 +202,17 @@ int main() {
     WriteBytes(random_dir / "notes.txt", "hello");
     CHECK(!launcher_import::ClassifyPath(random_dir).ok());
 
-    // Staging folders (.import-*) must never be picked up by TxK game discovery
+    // Staging folders (.import-*) must never be picked up by TxK game discovery (with or without trailing slash)
     const fs::path staged_txk = src / ".import-PCSE00397-123.tmp";
     WriteBytes(staged_txk / "eboot.bin", "eboot");
     WriteBytes(staged_txk / "sce_sys" / "param.sfo", MakeParamSfo("PCSE00397"));
     CHECK(!txk_persist::HasTxkTitleLayout(staged_txk));
+    CHECK(!txk_persist::HasTxkTitleLayout(staged_txk / ""));
     CHECK(!txk_persist::IsTxkUnpackedDir(staged_txk));
+    // Trailing slash on a valid TxK folder still classifies cleanly
+    const auto c_slash = launcher_import::ClassifyPath(renamed_txk / "");
+    CHECK(c_slash.ok());
+    CHECK(c_slash.dest_name == "PCSE00397");
   }
 
   // 5. TxK PSN Package & licence validation
@@ -238,6 +243,13 @@ int main() {
     CHECK(rif_item.ok());
     CHECK(rif_item.dest_name == "UP4461-PCSE00397_00-LLAMASOFTTXK0001.rif");
     CHECK(!launcher_import::ClassifyPath(bad_rif).ok());
+    // Crafted .rif content IDs with path traversal or separators are rejected
+    const fs::path traversal_rif = src / "traversal.rif";
+    const fs::path abs_rif = src / "abs.rif";
+    WriteBytes(traversal_rif, MakeVitaLicence("../../evil/TXK"));
+    WriteBytes(abs_rif, MakeVitaLicence("/tmp/TXK"));
+    CHECK(!launcher_import::ClassifyPath(traversal_rif).ok());
+    CHECK(!launcher_import::ClassifyPath(abs_rif).ok());
     CHECK(launcher_import::ClassifyPath(good_work).ok());
     CHECK(!launcher_import::ClassifyPath(generic_txt).ok());
   }

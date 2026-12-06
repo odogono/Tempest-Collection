@@ -1304,6 +1304,7 @@ enum LauncherAction : int { kCompressDisc = menu::kGameAction, kDeleteIso, kAskD
 struct ImportPick {
   std::mutex lock;
   std::vector<fs::path> paths;
+  std::string error;
   bool done = false;
   bool active = false;
 };
@@ -1311,7 +1312,11 @@ ImportPick g_import_pick;
 void SDLCALL OnImportPicked(void*, const char* const* files, int) {
   std::lock_guard<std::mutex> hold(g_import_pick.lock);
   g_import_pick.paths.clear();
-  if (files) {
+  g_import_pick.error.clear();
+  if (!files) {
+    const char* err = SDL_GetError();
+    g_import_pick.error = (err && *err) ? err : "could not open file dialog";
+  } else {
     for (int i = 0; files[i]; ++i) {
       if (*files[i]) g_import_pick.paths.push_back(Utf8Path(files[i]));
     }
@@ -2172,12 +2177,16 @@ int main(int argc, char** argv) {
     return child_proc != nullptr;
 #endif
   };
+  auto show_import_status = [&](const std::string& text) {
+    message = text;
+    if (more_open) more_msg = text;
+    if (menu::IsOpen() || more_open) menu::Toast(text, SDL_GetTicksNS());
+  };
   auto start_import = [&](std::vector<fs::path> paths) {
     if (paths.empty()) return;
     if (!launcher_import::CanAcceptImport(is_child_active(), ask != Ask::None || job != nullptr, pending >= 0,
                                           import_job != nullptr)) {
-      message = "Finish the current task before importing files";
-      if (menu::IsOpen()) menu::Toast(message, SDL_GetTicksNS());
+      show_import_status("Finish the current task before importing files");
       return;
     }
     const fs::path target_game_dir = path_util::ActiveGameDir(app);
@@ -2186,8 +2195,7 @@ int main(int argc, char** argv) {
     if (plan.copy_count == 0) {
       const launcher_import::ImportResult res =
           launcher_import::ExecuteBatch(plan, target_game_dir, target_firmware_dir);
-      message = res.summary;
-      if (menu::IsOpen()) menu::Toast(res.summary, SDL_GetTicksNS());
+      show_import_status(res.summary);
       return;
     }
     import_job = std::make_unique<launcher_import::Job>();
@@ -2206,6 +2214,7 @@ int main(int argc, char** argv) {
       std::lock_guard<std::mutex> hold(g_import_pick.lock);
       if (g_import_pick.active) return;
       g_import_pick.paths.clear();
+      g_import_pick.error.clear();
       g_import_pick.done = false;
       g_import_pick.active = true;
     }
@@ -2628,6 +2637,7 @@ int main(int argc, char** argv) {
 #endif
     {   // files or folder chosen in the import dialog
       std::vector<fs::path> picked;
+      std::string picked_error;
       bool picked_done = false;
       {
         std::lock_guard<std::mutex> hold(g_import_pick.lock);
@@ -2636,9 +2646,20 @@ int main(int argc, char** argv) {
           picked_done = true;
           picked = std::move(g_import_pick.paths);
           g_import_pick.paths.clear();
+          picked_error = std::move(g_import_pick.error);
+          g_import_pick.error.clear();
         }
       }
-      if (picked_done && !picked.empty()) start_import(std::move(picked));
+      if (picked_done) {
+        if (focused) SDL_HideCursor();
+        if (!picked_error.empty()) {
+          const std::string err_msg = "Could not open file dialog: " + picked_error;
+          show_import_status(err_msg);
+          menu::Toast(err_msg, SDL_GetTicksNS());
+        } else if (!picked.empty()) {
+          start_import(std::move(picked));
+        }
+      }
     }
     if (import_job && import_job->finished.load(std::memory_order_acquire)) {
       if (import_job->worker.joinable()) import_job->worker.join();
@@ -2652,8 +2673,7 @@ int main(int argc, char** argv) {
         reload_games();
         look_at_disc();
       }
-      message = res.summary;
-      if (menu::IsOpen()) menu::Toast(res.summary, SDL_GetTicksNS());
+      show_import_status(res.summary);
     }
     if (ask == Ask::Compressing && job && job->phase == 3) {   // the compression finished
       job->worker.join();

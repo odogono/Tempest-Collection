@@ -79,12 +79,20 @@ struct ImportResult {
   bool any_changed() const { return imported > 0 || replaced > 0; }
 };
 
+inline bool IsSafeContentId(const std::string& cid) {
+  if (cid.empty()) return false;
+  for (unsigned char c : cid) {
+    if (!std::isalnum(c) && c != '_' && c != '-') return false;
+  }
+  return true;
+}
+
 // Reads the validated TxK content ID at +0x10 from a Vita binary licence (.rif, work.bin, or 512-byte .bin), or empty.
 inline std::string ReadTxkLicenceContentId(const fs::path& p) {
   const std::string b = vitapkg::ReadBytes(p, 0x60);
   if (b.size() < 0x40) return {};
   const std::string cid(b.data() + 0x10, strnlen(b.data() + 0x10, 0x30));
-  if (cid.empty()) return {};
+  if (!IsSafeContentId(cid)) return {};
   vitapkg::Info info;
   info.content_id = cid;
   info.title_id = cid.size() >= 16 ? cid.substr(7, 9) : "";
@@ -108,7 +116,8 @@ inline uint64_t DirectoryByteSize(const fs::path& dir) {
 }
 
 // Classifies a single dropped or picked file/folder according to the launcher's game and Vita Firmware rules.
-inline ClassifiedItem ClassifyPath(const fs::path& p) {
+inline ClassifiedItem ClassifyPath(const fs::path& raw_p) {
+  const fs::path p = path_util::CleanDir(raw_p);
   ClassifiedItem item;
   item.source = p;
   if (p.empty()) {
