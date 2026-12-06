@@ -2199,6 +2199,7 @@ int main(int argc, char** argv) {
     if (!launcher_import::CanAcceptImport(is_child_active(), ask != Ask::None || job != nullptr, pending >= 0,
                                           import_job != nullptr)) {
       message = "Finish the current task before importing files";
+      menu::Toast(message, SDL_GetTicksNS());
       return;
     }
     {

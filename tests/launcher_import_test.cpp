@@ -118,6 +118,13 @@ int main() {
     CHECK(c2.ok());
     CHECK(c2.dest_name == "temptube.zip");
 
+    // Importing temptube.zip alone hints that tempest.zip is also needed
+    const fs::path isolated_game = root / "isolated_t81_game";
+    const auto t81_plan = launcher_import::PlanBatch({tubes}, isolated_game, fw_dir);
+    const auto t81_res = launcher_import::ExecuteBatch(t81_plan, isolated_game, fw_dir);
+    CHECK(t81_res.imported == 1);
+    CHECK(t81_res.summary.find("tempest.zip") != std::string::npos);
+
     const auto c3 = launcher_import::ClassifyPath(other);
     CHECK(!c3.ok());
   }
@@ -194,6 +201,13 @@ int main() {
     const fs::path random_dir = src / "Downloads";
     WriteBytes(random_dir / "notes.txt", "hello");
     CHECK(!launcher_import::ClassifyPath(random_dir).ok());
+
+    // Staging folders (.import-*) must never be picked up by TxK game discovery
+    const fs::path staged_txk = src / ".import-PCSE00397-123.tmp";
+    WriteBytes(staged_txk / "eboot.bin", "eboot");
+    WriteBytes(staged_txk / "sce_sys" / "param.sfo", MakeParamSfo("PCSE00397"));
+    CHECK(!txk_persist::HasTxkTitleLayout(staged_txk));
+    CHECK(!txk_persist::IsTxkUnpackedDir(staged_txk));
   }
 
   // 5. TxK PSN Package & licence validation
@@ -220,7 +234,9 @@ int main() {
     CHECK(!launcher_import::ClassifyPath(other_pkg).ok());
     CHECK(launcher_import::ClassifyPath(good_zrif).ok());
     CHECK(!launcher_import::ClassifyPath(empty_zrif).ok());
-    CHECK(launcher_import::ClassifyPath(good_rif).ok());
+    const auto rif_item = launcher_import::ClassifyPath(good_rif);
+    CHECK(rif_item.ok());
+    CHECK(rif_item.dest_name == "UP4461-PCSE00397_00-LLAMASOFTTXK0001.rif");
     CHECK(!launcher_import::ClassifyPath(bad_rif).ok());
     CHECK(launcher_import::ClassifyPath(good_work).ok());
     CHECK(!launcher_import::ClassifyPath(generic_txt).ok());
@@ -322,6 +338,46 @@ int main() {
     CHECK(res_cancel.cancelled);
     CHECK(!fs::exists(game_dir / "Tempest 3000.iso"));
     CHECK(!HasTempArtifacts(game_dir));
+
+    // Combined same-volume free-space check: each item fits alone (3000 < 5000), but sum (6000) exceeds 5000
+    const fs::path comb_game = root / "comb_game";
+    const fs::path comb_fw = root / "comb_fw";
+    const fs::path big_t2k = src / "Tempest2000_comb.jag";
+    const fs::path big_pup = src / "PSVUPDAT.PUP";
+    WriteBytes(big_t2k, std::string(3000, 'A'));
+    WriteBytes(big_pup, std::string(3000, 'B'));
+    const auto comb_plan = launcher_import::PlanBatch({big_t2k, big_pup}, comb_game, comb_fw);
+    const auto shared_5k = [](const fs::path&, uint64_t* out) {
+      *out = 5000;
+      return true;
+    };
+    const auto comb_res =
+        launcher_import::ExecuteBatch(comb_plan, comb_game, comb_fw, nullptr, nullptr, nullptr, {}, shared_5k);
+    CHECK(comb_res.failed == 1);
+    CHECK(!comb_res.any_changed());
+    CHECK(!fs::exists(comb_game / "Tempest2000_comb.jag"));
+    CHECK(!fs::exists(comb_fw / "PSVUPDAT.PUP"));
+
+    // SwapStagedDir failed-rollback error includes the .old recovery path
+    {
+      const fs::path tmp_d = game_dir / ".import-PCSE00397-test.tmp";
+      const fs::path dst_d = game_dir / "PCSE00397";
+      const fs::path old_d = game_dir / ".import-PCSE00397-test.old";
+      int call_idx = 0;
+      bool replaced = false;
+      std::string err;
+      const bool ok = launcher_import::SwapStagedDir(
+          tmp_d, dst_d, old_d, true,
+          [&](const fs::path&, const fs::path&, std::error_code& ec) {
+            ++call_idx;
+            if (call_idx == 1) ec.clear();                                       // dest -> old succeeds
+            else ec = std::make_error_code(std::errc::permission_denied);        // tmp -> dest AND rollback fail
+          },
+          [](const fs::path&, std::error_code& ec) { ec.clear(); }, &replaced, &err);
+      CHECK(!ok);
+      CHECK(!replaced);
+      CHECK(err.find(".import-PCSE00397-test.old") != std::string::npos);
+    }
   }
 
   // 9. Guard helpers

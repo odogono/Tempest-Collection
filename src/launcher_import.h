@@ -20,6 +20,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 #include "path_util.h"
@@ -67,6 +69,8 @@ struct ImportResult {
   bool cancelled = false;
   bool imported_font_pup = false;
   bool imported_system_pup = false;
+  bool imported_temptube = false;
+  bool imported_tempest = false;
   std::vector<std::string> imported_names;
   std::vector<std::string> already_names;
   std::vector<std::string> errors;
@@ -75,17 +79,19 @@ struct ImportResult {
   bool any_changed() const { return imported > 0 || replaced > 0; }
 };
 
-// Checks whether a Vita binary licence (.rif, work.bin, or 512-byte .bin) contains a TxK content ID at +0x10.
-inline bool IsTxkLicenceFile(const fs::path& p) {
+// Reads the validated TxK content ID at +0x10 from a Vita binary licence (.rif, work.bin, or 512-byte .bin), or empty.
+inline std::string ReadTxkLicenceContentId(const fs::path& p) {
   const std::string b = vitapkg::ReadBytes(p, 0x60);
-  if (b.size() < 0x40) return false;
+  if (b.size() < 0x40) return {};
   const std::string cid(b.data() + 0x10, strnlen(b.data() + 0x10, 0x30));
-  if (cid.empty()) return false;
+  if (cid.empty()) return {};
   vitapkg::Info info;
   info.content_id = cid;
   info.title_id = cid.size() >= 16 ? cid.substr(7, 9) : "";
-  return vitapkg::IsTxK(info);
+  return vitapkg::IsTxK(info) ? cid : std::string{};
 }
+
+inline bool IsTxkLicenceFile(const fs::path& p) { return !ReadTxkLicenceContentId(p).empty(); }
 
 inline uint64_t DirectoryByteSize(const fs::path& dir) {
   uint64_t total = 0;
@@ -234,10 +240,12 @@ inline ClassifiedItem ClassifyPath(const fs::path& p) {
     return item;
   }
   if (ext == ".rif" || lower_name == "work.bin" || (ext == ".bin" && fsize == 512)) {
-    if (IsTxkLicenceFile(p)) {
+    const std::string cid = ReadTxkLicenceContentId(p);
+    if (!cid.empty()) {
       item.target = TargetKind::GameDir;
       item.kind = ItemKind::TxkLicence;
-      item.dest_name = orig_name;
+      // vitapkg::FindLicence matches <pkg-stem>.rif or <content_id>.rif; normalize .rif to <content_id>.rif.
+      item.dest_name = (ext == ".rif") ? (cid + ".rif") : orig_name;
       item.label = "TxK licence";
       item.byte_size = fsize;
       return item;
@@ -394,6 +402,51 @@ inline bool StageAndReplaceFile(const fs::path& src, const fs::path& dest, std::
   return true;
 }
 
+template <class RenameFn, class RemoveAllFn>
+inline bool SwapStagedDir(const fs::path& tmp_dir, const fs::path& dest, const fs::path& old_dir, bool existed,
+                          RenameFn&& rename_fn, RemoveAllFn&& remove_all_fn, bool* replaced, std::string* err) {
+  if (replaced) *replaced = false;
+  std::error_code ec;
+  if (existed) {
+    rename_fn(dest, old_dir, ec);
+    if (ec) {
+      std::error_code rm_ec;
+      remove_all_fn(tmp_dir, rm_ec);
+      if (err) *err = "could not replace existing folder: " + ec.message();
+      return false;
+    }
+    rename_fn(tmp_dir, dest, ec);
+    if (ec) {
+      std::error_code rb_ec;
+      rename_fn(old_dir, dest, rb_ec);
+      std::error_code rm_ec;
+      remove_all_fn(tmp_dir, rm_ec);
+      if (rb_ec) {
+        if (err) {
+          *err = "could not move staged folder into place (" + ec.message() + "); previous folder kept at " +
+                 path_util::PathUtf8(old_dir);
+        }
+      } else if (err) {
+        *err = "could not move staged folder into place: " + ec.message();
+      }
+      return false;
+    }
+    std::error_code rm_ec;
+    remove_all_fn(old_dir, rm_ec);
+    if (replaced) *replaced = true;
+    return true;
+  }
+
+  rename_fn(tmp_dir, dest, ec);
+  if (ec) {
+    std::error_code rm_ec;
+    remove_all_fn(tmp_dir, rm_ec);
+    if (err) *err = "could not move staged folder into place: " + ec.message();
+    return false;
+  }
+  return true;
+}
+
 inline bool StageAndReplaceDir(const fs::path& src, const fs::path& dest, std::atomic<uint64_t>* bytes_done,
                                const std::atomic<bool>* cancel, bool* replaced, std::string* err) {
   if (replaced) *replaced = false;
@@ -457,34 +510,10 @@ inline bool StageAndReplaceDir(const fs::path& src, const fs::path& dest, std::a
   }
 
   const bool existed = fs::exists(dest, ec) && !ec;
-  if (existed) {
-    fs::rename(dest, old_dir, ec);
-    if (ec) {
-      cleanup_tmp();
-      if (err) *err = "could not replace existing folder: " + ec.message();
-      return false;
-    }
-    fs::rename(tmp_dir, dest, ec);
-    if (ec) {
-      std::error_code rb_ec;
-      fs::rename(old_dir, dest, rb_ec);
-      cleanup_tmp();
-      if (err) *err = "could not move staged folder into place: " + ec.message();
-      return false;
-    }
-    std::error_code rm_ec;
-    fs::remove_all(old_dir, rm_ec);
-    if (replaced) *replaced = true;
-    return true;
-  }
-
-  fs::rename(tmp_dir, dest, ec);
-  if (ec) {
-    cleanup_tmp();
-    if (err) *err = "could not move staged folder into place: " + ec.message();
-    return false;
-  }
-  return true;
+  return SwapStagedDir(
+      tmp_dir, dest, old_dir, existed,
+      [](const fs::path& from, const fs::path& to, std::error_code& rec) { fs::rename(from, to, rec); },
+      [](const fs::path& p, std::error_code& rec) { fs::remove_all(p, rec); }, replaced, err);
 }
 
 inline std::string FormatMb(uint64_t bytes) {
@@ -495,7 +524,7 @@ inline std::string FormatMb(uint64_t bytes) {
   return buf;
 }
 
-inline std::string FormatSummary(const ImportResult& r, const fs::path& firmware_dir) {
+inline std::string FormatSummary(const ImportResult& r, const fs::path& game_dir, const fs::path& firmware_dir) {
   const int total_ok = r.imported + r.replaced;
   if (r.cancelled) {
     if (total_ok > 0) return "Import cancelled (" + std::to_string(total_ok) + " imported before cancel)";
@@ -512,6 +541,12 @@ inline std::string FormatSummary(const ImportResult& r, const fs::path& firmware
                                                            : r.already_names.front());
   }
 
+  if (r.imported_temptube && !r.imported_tempest) {
+    std::error_code ec;
+    if (!fs::exists(game_dir / "tempest.zip", ec)) {
+      if (!out.empty()) out += " (also add tempest.zip for Tempest 1981)";
+    }
+  }
   if (r.imported_font_pup && !r.imported_system_pup) {
     std::error_code ec;
     if (!fs::exists(firmware_dir / "PSVUPDAT.PUP", ec)) {
@@ -528,6 +563,26 @@ inline std::string FormatSummary(const ImportResult& r, const fs::path& firmware
   }
   if (out.empty()) out = "Nothing to import";
   return out;
+}
+
+inline bool SameVolume(const fs::path& a, const fs::path& b) {
+  std::error_code ec;
+  fs::create_directories(a, ec);
+  ec.clear();
+  fs::create_directories(b, ec);
+#ifdef _WIN32
+  wchar_t va[MAX_PATH] = {}, vb[MAX_PATH] = {};
+  if (GetVolumePathNameW(a.c_str(), va, MAX_PATH) && GetVolumePathNameW(b.c_str(), vb, MAX_PATH)) {
+    return _wcsicmp(va, vb) == 0;
+  }
+  return a.root_name() == b.root_name();
+#else
+  struct stat sa = {}, sb = {};
+  if (::stat(a.c_str(), &sa) == 0 && ::stat(b.c_str(), &sb) == 0) {
+    return sa.st_dev == sb.st_dev;
+  }
+  return false;
+#endif
 }
 
 using AvailableBytesFn = std::function<bool(const fs::path&, uint64_t*)>;
@@ -565,7 +620,7 @@ inline ImportResult ExecuteBatch(const BatchPlan& plan, const fs::path& game_dir
     }
   }
 
-  // Pre-flight free-space check per destination directory.
+  // Pre-flight free-space check (combined when game_dir and firmware_dir share a volume).
   auto check_space = [&](const fs::path& dir, uint64_t needed, const char* label) -> bool {
     if (needed == 0) return true;
     uint64_t avail = 0;
@@ -577,8 +632,16 @@ inline ImportResult ExecuteBatch(const BatchPlan& plan, const fs::path& game_dir
     }
     return true;
   };
-  const bool game_space_ok = check_space(game_dir, plan.game_bytes, "game folder");
-  const bool fw_space_ok = check_space(firmware_dir, plan.firmware_bytes, "Vita firmware folder");
+  bool game_space_ok = true;
+  bool fw_space_ok = true;
+  if (plan.game_bytes > 0 && plan.firmware_bytes > 0 && SameVolume(game_dir, firmware_dir)) {
+    const bool ok = check_space(game_dir, plan.game_bytes + plan.firmware_bytes, "destination volume");
+    game_space_ok = ok;
+    fw_space_ok = ok;
+  } else {
+    game_space_ok = check_space(game_dir, plan.game_bytes, "game folder");
+    fw_space_ok = check_space(firmware_dir, plan.firmware_bytes, "Vita firmware folder");
+  }
 
   for (const ClassifiedItem& item : plan.items) {
     if (!item.ok() || item.already_in_place) continue;
@@ -601,7 +664,10 @@ inline ImportResult ExecuteBatch(const BatchPlan& plan, const fs::path& game_dir
       if (replaced) ++res.replaced;
       else ++res.imported;
       res.imported_names.push_back(item.dest_name);
-      if (item.kind == ItemKind::VitaFirmware) {
+      if (item.kind == ItemKind::T81Rom) {
+        if (item.dest_name == "tempest.zip") res.imported_tempest = true;
+        else if (item.dest_name == "temptube.zip") res.imported_temptube = true;
+      } else if (item.kind == ItemKind::VitaFirmware) {
         if (item.dest_name == "PSVUPDAT.PUP") res.imported_system_pup = true;
         else if (item.dest_name == "PSP2UPDAT.PUP") res.imported_font_pup = true;
       }
@@ -614,7 +680,7 @@ inline ImportResult ExecuteBatch(const BatchPlan& plan, const fs::path& game_dir
     }
   }
 
-  res.summary = FormatSummary(res, firmware_dir);
+  res.summary = FormatSummary(res, game_dir, firmware_dir);
   return res;
 }
 
