@@ -1,4 +1,5 @@
 #pragma once
+#include "../audio_pace.h"
 #include <map>
 #include "native_menu_flow.h"
 #include "native_media.h"
@@ -27,15 +28,15 @@ class NativeLiveHost final:public NativeMenuHost {
 public:
     NativeLiveHost(NativeMedia& media,NativeAudioStreamQueue& stream,NativeAudioBackend& audio,SDL_Window* window,SDL_Renderer* renderer,bool check,bool timed=false):
         media_(media),stream_(stream),audio_(audio),window_(window),renderer_(renderer),check_(check),timed_(timed){
-        SDL_AudioSpec spec{SDL_AUDIO_S16,2,32000};device_=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,nullptr,nullptr);
-        if(device_&&!SDL_ResumeAudioStreamDevice(device_))failed_=true;
+        // Sound: a steady cushion for the device (src/audio_pace.h; it starts the device once the cushion is there).
+        device_=audio_pace::Open(32000);
         crt::SetModeDefault(0,1);crt::Init(renderer_);
         epoch_=due_=SDL_GetTicksNS();fineWindowStart_=epoch_;
         if(const char* path=std::getenv("T3K_PROFILE_CSV")){profile_=std::fopen(path,"w");if(!profile_)throw std::runtime_error("Cannot open native profile output");profiling::header(profile_);}
 
         if(const char* path=std::getenv("T3K_BENCH_CSV")){bench_=std::fopen(path,"w");if(bench_)std::fprintf(bench_,"frame,divisions,substep,frame_ms,work_ms,scene_hz,rate,presented\n");}
     }
-    ~NativeLiveHost(){if(profile_)std::fclose(profile_);if(bench_)std::fclose(bench_);if(scene_)SDL_DestroyTexture(scene_);crt::Shutdown();if(device_)SDL_DestroyAudioStream(device_);}
+    ~NativeLiveHost(){if(profile_)std::fclose(profile_);if(bench_)std::fclose(bench_);if(scene_)SDL_DestroyTexture(scene_);crt::Shutdown();if(device_)audio_pace::Close();}
     struct Checkpoint{
         uint64_t frames=0,elapsed=0;
         NativeControllerPort record{};NativeMouseSpinner::Checkpoint mouse{};
@@ -115,7 +116,24 @@ public:
         auto blocks=audio_.take_audio();std::vector<int16_t> pcm;pcm.reserve(blocks.size()*128);
         for(auto& block:blocks)for(auto word:block){pcm.push_back(int16_t(word>>16));pcm.push_back(int16_t(word));}
         if(journal.replaying())return;
-        if((!check_||timed_)&&!pcm.empty())volume::Put(device_,pcm.data(),pcm.size());
+        // The mixer follows the wall clock, so after a freeze (a hitch, a slow disc read) it makes up every missed block
+        // at once: queued whole, that sound would play late by the freeze's length for the rest of the session (a
+        // player's report, 2026-12-05). Normally 35-60 ms are queued; past 100 ms the oldest new audio (the frozen
+        // moment) is dropped down to 40 ms; level-start hitches (music decode, 30-60 ms) would add up otherwise.
+        // 32 kHz stereo s16 = 64 samples per ms.
+        size_t skip=0;
+        if((!check_||timed_)&&!pcm.empty()&&!std::getenv("T3K_AUDIO_NO_TRIM")){
+            size_t queued=size_t((std::max)(0,SDL_GetAudioStreamQueued(device_)))/2,total=queued+pcm.size();
+            if(total>100*64)skip=(std::min)(pcm.size(),(total-40*64)&~size_t(1));
+            if(skip&&std::getenv("T3K_AUDIO_LOG"))std::printf("audio: frame %llu, %.1f ms behind, %.1f ms dropped\n",frames_,total/64.0,skip/64.0);
+        }
+        if((!check_||timed_)&&pcm.size()>skip)audio_pace::Put(pcm.data()+skip,pcm.size()-skip);
+        audio_pace::Tick();
+        // Test switches: T3K_TEST_STALL=<frame>:<ms> freezes once (as a hitch would), T3K_AUDIO_LOG=1 prints the queued audio.
+        {static const char* stall=std::getenv("T3K_TEST_STALL");
+            if(stall&&frames_==std::strtoull(stall,nullptr,10))if(const char* ms=std::strchr(stall,':'))SDL_Delay(uint32_t(std::atoi(ms+1)));
+            static const bool log=std::getenv("T3K_AUDIO_LOG")!=nullptr;
+            if(log&&frames_%60==0)std::printf("audio: frame %llu, %.1f ms queued\n",frames_,SDL_GetAudioStreamQueued(device_)/128.0);}
         for(auto it=collection.screenshots.begin();it!=collection.screenshots.end();){
             if(it->first==frames_){auto* picture=SDL_RenderReadPixels(renderer_,nullptr);if(picture){SDL_SaveBMP(picture,it->second.c_str());SDL_DestroySurface(picture);}it=collection.screenshots.erase(it);}else ++it;
         }

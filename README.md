@@ -158,8 +158,15 @@ as a launcher. Game files added later go in the bottle (Open C: Drive > Tempest 
   natively on the GPU in high resolution, at your display's refresh rate with interpolated motion, and widened to fill
   16:9 and wider screens. The HUD moves to the screen corners. Renderer "Emulation" shows the original picture.
 - Stick controls with two modes: left / right (tuned ramp and ease-off) and aim (point the stick at a lane).
+- Spinner / mouse controls alongside the pad (USB spinners, trackballs, a mouse or the Steam Deck trackpad as a
+  mouse): Controls > Spinner / mouse sets the sensitivity and direction; left click fires, right click jumps, middle
+  click zaps.
+- Bonus round height (Game menu): Original, or Full range - the original stops your climb at about a third of
+  the way to the highest rings; Full range lets you reach every ring by pushing.
 - Run-ahead (2 frames by default, during play) to cut input lag; camera view cycle on LB; quit to title from the pause
   screen.
+- Clean, steady sound: a small cushion of sound is kept ready for your sound card, so it no longer runs dry every
+  few seconds (heard as faint crackle or clicks, worse on slower machines and Macs with CrossOver).
 - High scores and options saved (the cartridge's EEPROM), five save-state slots, button remapping.
 - Cheats menu, including Beastly mode.
 
@@ -180,6 +187,10 @@ as a launcher. Game files added later go in the bottle (Open C: Drive > Tempest 
 - Remembers the furthest level you have reached between sessions; Game > Start level unlocks a level as its password
   would. Cheats: infinite lives and Invulnerable (the game's own CHUPACABRA cheat).
 - The disc compression tool (`.nuz`: the music re-encoded as Ogg Vorbis, the rest untouched).
+- The sound stays in step with the game after a freeze or a hitch (it used to stay late for the rest of the session).
+- No sound hiccup at level starts: the opening of each music track is decoded ahead in the background, and the
+  same steady sound cushion as Tempest 2000.
+- The last level password (level 129) no longer stops the game.
 
 **Space Giraffe** (Steam)
 - A small helper (a proxy `d3d9.dll`) is copied next to the game each time the launcher starts it: borderless full
@@ -198,7 +209,8 @@ as a launcher. Game files added later go in the bottle (Open C: Drive > Tempest 
 
 **TxK 2015 PC beta** (Frogacuda's mod of the January 2015 TxK VR demo)
 - Frogacuda's TxKLauncher runs it on the monitor (2D) or in VR (OpenXR: SteamVR, Quest Link, WMR ...); the first start
-  makes a copy of the game in `userdata\txk_pc` (about 150 MB).
+  makes a copy of the game in `userdata\txk_pc` (about 150 MB). VR works with PlayStation VR2 through SteamVR (its
+  sRGB-only picture formats are picked up automatically), and pads - PlayStation ones too - work in VR.
 - Our helper (`txkpc\xinput1_3.dll`, copied into that copy) adds the settings menu on Back (the game's own Back moves
   to LB, and its prompts say so), button remapping, even loudness, and PlayStation pads (DualSense, DualShock 4) with
   Steam Input on or off. The claw's hold (the PS Vita's L) is on LT, jump on RT.
@@ -210,6 +222,10 @@ as a launcher. Game files added later go in the bottle (Open C: Drive > Tempest 
 - Keep the claw in view: the camera eases sideways when the claw comes near the screen's edge (5% default, 10%, off).
 - Score and lives stay at a fixed distance from the screen's edges at any field of view (10% default, 15%, 5%, as made).
 - Halo (Frogacuda's Tempest 4000 halo or the original dot) and game speed (75 ticks, for 75 Hz headsets).
+- Your player name on the high-score boards (Game > Player name) instead of the game's "last-logged"; your
+  earlier "last-logged" scores take it too, and new scores use it at once.
+- The level select offers the levels you have reached, as on the PS Vita (the 2015 demo opened levels 1 - 17,
+  and an unreached one started with no lives).
 
 **Tempest 4000** (Steam)
 - A small helper (a proxy `xinput1_4.dll`) skips the start-up video mode window and starts at your desktop's
@@ -228,7 +244,8 @@ as a launcher. Game files added later go in the bottle (Open C: Drive > Tempest 
 
 - Space Giraffe: the in-game "hi-res objects" option is not remembered between sessions (a bug in the game itself).
 - TxK: touchscreen input on the Steam Deck is untested.
-- TxK PC beta: VR is untested (no headset here), and so is loading a save state after the PC restarts.
+- TxK PC beta: VR is tested by a player with PlayStation VR2 (SteamVR) only; loading a save state after the PC
+  restarts is untested.
 - Tempest 3000: at 60Hz / 120Hz the framebuffer effects (trails, zooms) are tuned approximations of the original's;
   Original framerate uses the exact per-tick effects.
 

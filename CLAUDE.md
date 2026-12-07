@@ -63,7 +63,7 @@ next", "Collection status and open items", "Ideas from Frogacuda's native T3K").
 - `build.bat` (clang + Ninja in the VS 18 env) -> build\ (tempest.exe, t2k.exe, t3k.exe, t81.exe, txk.exe + tests).
   Cores: tools\build_nuance.bat, tools\build_vita3k.bat, tools/build_mame.sh, tools\build_sg_helper.bat,
   tools\build_t4k_helper.bat, tools\build_txkpc_helper.bat (TxK PC beta menu DLL, 32-bit); shaders: tools/build_shaders.py (HLSL -> src/shaders/*.dxil.h).
-- `ctest` in build\ (4 T3K tests). SMOKE TEST before packaging: `python -I tools/smoke_test.py [--only ...] [--dist]`
+- `ctest` in build\ (5 T3K tests; t3k_disc_warm needs the .nuz, skips without). SMOKE TEST before packaging: `python -I tools/smoke_test.py [--only ...] [--dist]`
   (~1 min; logs/smoke/sheet.png). Its "t3k play" can read 9.8% lit vs its 10% rule on a normal play picture.
 - T2K headless: `build\t2k.exe "Tempest 2000 (1994).jag" --headless --frames=N --shot=F:f.bmp --press=F:btn[:len]
   --userdata=logs\ud` (--set=remaster=0 for full pictures). T3K: no headless mode - `t3k.exe --check
@@ -72,8 +72,35 @@ next", "Collection status and open items", "Ideas from Frogacuda's native T3K").
 - Packaging: tools\package_collection.ps1 [-SkipBuild] -> dist\TempestCollection (the full play folder, never publish);
   -Release -> dist\release + dist\TempestCollection-<date>.zip (no game files; ends with a check that refuses them).
 
-## Where we are (2026-12-04)
-- 2026-12-04 (evening): **v1.6.0 released** (latest): **keyboard bindings in every collection game** (CONTROLS >
+## Where we are (2026-12-06)
+- 2026-12-06 (night): **v1.6.5 released** (latest): sound fixes. T2K: the real-time queue ran dry every few seconds
+  (crackle; a Mac / CrossOver player's report) - src/audio_pace.cpp keeps a 30 ms cushion by nudging playback speed
+  (owner: "remarkably better"); T3K: same cushion + each music track's opening read decoded ahead in the background
+  (the level-start gap; byte-identical, ctest t3k_disc_warm). T2K spawn dots default 2.5 (owner). NOTES.md "T2K sound
+  underruns", "T3K level-start sound gap". Play folder t2k.exe + t3k.exe refreshed (.2026-12-06c.bak). Native T2K
+  reassessed (25-40 sessions; benefits arrive late): waiting on the owner's Deck capture (NOTES.md "WHERE THE TIME
+  GOES"). mwenge's book: memory tempest-vs-tempest-book (samtab sound table pp. 302-305).
+- 2026-12-06 (evening): **v1.6.4 released**: T2K bonus round "up/down locks up" report = the original game's height limit (pushing past
+  +-40 stops you; arrows / coasting go further). Owner + player then chose a setting: GAME > "Bonus round height"
+  Original (default) / Full range (+-120; measured). Also fixed: 7-8 lives pulled the warp pyramids to mid-screen
+  in wide windows (HUD corners grouped per row band); the bonus round's ceiling / ground is a ribbon with edges as
+  the original again (was a wide repeating layer; REMASTER.md Step 14). Owner tested by hand
+  ("works well"); play folder t2k.exe refreshed (.2026-12-06b.bak).
+  NOTES.md "T2K bonus round height", "T2K HUD corners".
+- 2026-12-06 (afternoon): **v1.6.3 released**: TxK PC beta VR with a PSVR2 via SteamVR (sRGB-only swap
+  chains: the launcher retries with Frogacuda's TXK_OPENXR_SRGB=1 and remembers it, userdata\txk_pc_vr.txt) +
+  PlayStation pads in VR (helper g_vr_pads; owner tested the DualSense on that path with TXKPC_TEST_VR=1). NOTES.md
+  "VR WITH A PSVR2" / "VR PADS". The player's own retest of v1.6.3 not in yet. Maybe tell Frogacuda (issue on his repo).
+  Play folder launcher + txkpc helper refreshed (.2026-12-06.bak).
+- 2026-12-06: **v1.6.2 released**: T2K spinner / mouse controls with the pad (NOTES.md "T2K spinner /
+  mouse"; owner tested with a mouse); T3K NOSDAFLOSSIE (level 129) password no longer stops the game (NOTES.md
+  "T3K NOSDAFLOSSIE crash"; owner tested). Play folder t2k.exe + t3k.exe refreshed (.2026-12-06.bak).
+- 2026-12-05: **v1.6.1 released**: T3K sound no longer stays late after a freeze (queued audio capped at
+  100 ms; a player at levels 70-80; NOTES.md "T3K audio late after a freeze"); TxK PC beta player name + level select
+  only levels reached. Space Giraffe report (#17, Windows 11, fresh install): likely the DirectX 9 first-run setup
+  (d3dx9_40.dll) hidden behind the launcher - waiting on the player; the launch option is Deck-only. Play folder
+  t3k.exe refreshed.
+- 2026-12-04 (evening): **v1.6.0 released**: **keyboard bindings in every collection game** (CONTROLS >
   Keyboard; controls:: keys + test switch CONTROLS_TEST_KEYS; NOTES.md "Keyboard bindings"); TxK PC beta camera (NOTES.md
   "TXK PC BETA CAMERA" .. "HOLD"): PS Vita camera (the demo's -0.2 eye offset out), FOV 35-80 (default 40, owner's) also
   on the d-pad in play, claw kept 5% from the edges (soft, gliding), HUD 10% from the edges at any FOV, hold = the

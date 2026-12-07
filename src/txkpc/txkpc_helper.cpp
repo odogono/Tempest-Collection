@@ -89,6 +89,10 @@ const char kDefaults[] =
     "# The score / lives / level texts this far (% of the screen) from the edges, at any field of view; 0 = as made.\n"
     "hud_edge = 10\n"
     "\n"
+    "# Your name on the high-score boards (at most 16 letters / digits / space - . ! & _); empty = the game's\n"
+    "# \"last-logged\". Its rows named \"last-logged\" or the previous name (high_score_name, kept by the helper) take it.\n"
+    "player_name =\n"
+    "\n"
     "# Save states (1 = on; read at the game's start: 0 runs the game exactly as without them); the menu's slot, 1 .. 5\n"
     "# (files: userdata\\states\\txkpc_slotN.state).\n"
     "txkpc_states = 1\n"
@@ -143,6 +147,10 @@ GetStateFn RealGetState() {
 }
 
 bool g_active = false;   // monitor mode (TxK-Desktop.exe): the menu etc.; else only forwarding
+// VR (TxK-Stereo-Capture.exe; a player, 2026-12-06: no DualSense / DS4 in VR): only the pad - XInput pads as they
+// are, else PlayStation / other pads through SDL (ReadSdlPad), pad 1 always reported connected (the game asks once).
+// No menu, bindings, save states or hooks (his bridge recentres on LB; the menu could not be seen in the headset).
+bool g_vr_pads = false;
 fs::path g_udir;
 uint64_t g_presents = 0;   // Present calls (the game's and the menu's)
 
@@ -422,6 +430,8 @@ std::string SlotInfo() {
   return b;
 }
 
+constexpr int kPlayerNameAction = menu::kGameAction;
+
 void InstallMenu() {
   // Xbox buttons as the game has them; Back opens this menu, so the game's Back (options on the title, mode change on
   // the level select, quit from pause) moves to LB. The hold (the Vita's L) is the game's left trigger: its button map
@@ -452,6 +462,7 @@ void InstallMenu() {
   p.Choice("Score and lives", "hud_edge", {"15", "10", "5", "0"},
            {"15% from the edge", "10% from the edge", "5% from the edge", "As made"})
       ->def_value = "10";
+  p.Text("Player name (high scores)", "player_name", "", 16, kPlayerNameAction);
   p.Choice("Halo (next start)", "halo", {"t4k", "original"}, {"Tempest 4000 (Frogacuda's)", "Original 2015 dot"});
   p.Choice("Game speed (next start)", "gameplay_hz", {"60", "75"}, {"Normal (60 ticks)", "Faster (75 ticks, VR)"});
   p.Header("SAVE STATES");
@@ -1062,6 +1073,94 @@ void ApplyCamera() {
   Log("camera: %s\n", g_vita_camera ? "PS Vita (eye offset out)" : "original (VR demo)");
 }
 
+// ---- the level select: only levels reached ----
+// Each level keeps a "restart best" in the save: start bonus (game +0x73a0) and lives - 1 (+0x7530; -1 = not
+// reached); a game started on a level begins with that many (0x4314cc). The level select's limit (+0x738c, the
+// selection clamped to it at 0x436d4f) is worked out at 0x4385f0 from the levels reached - then the VR demo overwrites
+// it with 17 (0x438621), so unreached levels could be picked: "START BONUS 0 - BEGIN WITH 0 LIVES" and a game with -1
+// lives (no lives shown, 1-ups seemingly lost; a player's report, 2026-12-05). That store becomes "limit - 1": the
+// loop stops ON the first level not reached (measured: a save with levels 1-3 offered level 4, "0 lives"), so the
+// furthest level reached is the last one offered (none reached past level 1: level 1 only).
+void PatchLevelSelect() {
+  static const BYTE kDemo[10] = {0xc7, 0x86, 0x8c, 0x73, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00};   // mov [esi+738c], 11h
+  static const BYTE kFix[10] = {0xff, 0x8e, 0x8c, 0x73, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90};    // dec [esi+738c]
+  auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+  BYTE* at = base + (0x438621 - 0x400000);
+  if (std::memcmp(at, kFix, 10) == 0) return;
+  if (std::memcmp(at, kDemo, 10) != 0) {   // not the demo's code: leave it
+    static bool told = false;
+    if (!told) Log("level select: unexpected bytes at 00438621: left alone\n");
+    told = true;
+    return;
+  }
+  DWORD old;
+  if (!VirtualProtect(at, 10, PAGE_EXECUTE_READWRITE, &old)) return;
+  std::memcpy(at, kFix, 10);
+  VirtualProtect(at, 10, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), at, 10);
+  Log("level select: only levels reached (the demo's 17 taken out, limit - 1)\n");
+}
+
+// ---- the player's name on the high-score boards ----
+// The demo has no name entry: like the PS Vita game (NOTES.md "TxK player name on the high scores") a new score row
+// takes the name in its score object - the object at [0x593784] (made at 0x404730), name at +0x28 (20 bytes), set to
+// "last-logged" at start-up (0x409a93) and never changed - copied by the insert at 0x409640 (called at 0x409d42).
+// The loaded save (debug_savedata.dat, as in the file) is at [0x593830] + 0x89c: "TXKDATA", then three boards of
+// 0x134 at + 0x8a4: "SCOREL0", the name (20), 10 rows of 0x1c {score, rank, name (20)}; the byte at + 0x1130 is 1
+// while it is being read / written (0x409e6a waits on it). The score object's copy shown on the boards: names at +0x8c,
+// 10 x 0x11 (0x409920). Each Present, with a name set (player_name): the name written into the score object (new
+// scores take it at once), and rows named "last-logged" or the previous name (high_score_name) renamed - in memory;
+// the game writes them to the save with its next score.
+std::string g_names_applied;   // (the name last written; logged once per change)
+void ApplyPlayerName() {
+  const std::string name = settings::Str("player_name", "").substr(0, 16);
+  if (name.empty()) return;
+  auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+  if (std::memcmp(base + (0x50cbe8 - 0x400000), "last-logged", 12) != 0) {   // not the demo's exe: leave it
+    static bool told = false;
+    if (!told) Log("player name: not the demo's exe, left alone\n");
+    told = true;
+    return;
+  }
+  const std::string old_name = settings::Str("high_score_name", "");
+  auto put = [&](char* at, size_t size) {
+    char b[20] = {};
+    std::memcpy(b, name.data(), std::min(name.size(), size - 1));
+    if (std::memcmp(at, b, size) != 0) std::memcpy(at, b, size);
+  };
+  auto is_old = [&](const char* at, size_t size) {
+    const std::string s(at, strnlen(at, size));
+    return s != name && (s == "last-logged" || (!old_name.empty() && s == old_name));
+  };
+  int renamed = 0;
+  bool boards = false;   // (the save was there: high_score_name may move on)
+  if (BYTE* obj = *reinterpret_cast<BYTE**>(base + (0x593784 - 0x400000))) {
+    put(reinterpret_cast<char*>(obj + 0x28), 20);
+    for (int r = 0; r < 10; ++r) {
+      char* n = reinterpret_cast<char*>(obj + 0x8c + r * 0x11);
+      if (is_old(n, 0x11)) { put(n, 0x11); ++renamed; }
+    }
+  }
+  if (BYTE* save = *reinterpret_cast<BYTE**>(base + (0x593830 - 0x400000)); save && save[0x1130] != 1) {
+    for (int b = 0; b < 3; ++b) {
+      BYTE* board = save + 0x8a4 + b * 0x134;
+      if (std::memcmp(board, "SCOREL0", 8) != 0) continue;
+      boards = true;
+      if (is_old(reinterpret_cast<char*>(board + 8), 20)) put(reinterpret_cast<char*>(board + 8), 20);
+      for (int r = 0; r < 10; ++r) {
+        char* n = reinterpret_cast<char*>(board + 0x1c + r * 0x1c + 8);
+        if (is_old(n, 20)) { put(n, 20); ++renamed; }
+      }
+    }
+  }
+  if (renamed) Log("player name: %d rows renamed to \"%s\"\n", renamed, name.c_str());
+  if (boards && name != g_names_applied) {
+    Log("player name: \"%s\" (boards had \"%s\")\n", name.c_str(), old_name.c_str());
+    g_names_applied = name;
+    if (name != old_name) settings::Save("high_score_name", name);
+  }
+}
+
 // ---- tests: another desktop size ----
 int g_test_w = 0, g_test_h = 0;
 using DesktopRectFn = BOOL(WINAPI*)(HWND, RECT*);
@@ -1382,6 +1481,21 @@ void RunMenu(IDXGISwapChain* sc, UINT sync, ID3D11Texture2D* bb_first) {
         quit = true;
         break;
       }
+      // Typing in a text entry (the player name): characters, Backspace / Home / End, kept from the game.
+      if (msg.message == WM_CHAR && msg.wParam >= 32 && msg.wParam < 127) {
+        char text[2] = {char(msg.wParam), 0};
+        SDL_Event e{};
+        e.type = SDL_EVENT_TEXT_INPUT;
+        e.text.text = text;
+        if (menu::HandleEvent(e)) continue;
+      }
+      if (msg.message == WM_KEYDOWN && (msg.wParam == VK_BACK || msg.wParam == VK_HOME || msg.wParam == VK_END)) {
+        SDL_Event e{};
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.scancode = msg.wParam == VK_BACK ? SDL_SCANCODE_BACKSPACE
+                         : msg.wParam == VK_HOME ? SDL_SCANCODE_HOME : SDL_SCANCODE_END;
+        if (menu::HandleEvent(e)) continue;
+      }
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
@@ -1427,6 +1541,8 @@ void RunMenu(IDXGISwapChain* sc, UINT sync, ID3D11Texture2D* bb_first) {
         else menu::Toast(arena::g_why, SDL_GetTicksNS());
       }
     }
+    if (action == kPlayerNameAction)   // (ApplyPlayerName gives it to the game at the next Present)
+      menu::Toast("Name saved: your scores use it now", SDL_GetTicksNS());
     if (action != menu::kNone) Log("menu action %d\n", action);
     settings::Reload();
     ApplyGain();
@@ -1500,6 +1616,8 @@ HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* sc, UINT sync, UINT flags)
     if (test_load && g_presents == test_load)
       Log("test load state: %s\n", arena::LoadFile(SlotPath().string().c_str()) ? "ok" : arena::g_why.c_str());
     ApplyCamera();
+    PatchLevelSelect();
+    ApplyPlayerName();
     KeepImport();
     arena::MusicReport();
     CamLog();
@@ -1562,8 +1680,18 @@ void Start() {
   g_log = _wfopen((game.parent_path() / L"txkpc_helper.log").c_str(), L"w");
   g_active = (_wcsicmp(game.filename().c_str(), L"TxK-Desktop.exe") == 0 ||
               _wcsicmp(game.filename().c_str(), L"TxK-Desktop.fixed.exe") == 0) &&   // (arena.h: RelaunchFixed)
+             !std::getenv("TXKPC_OFF") && !std::getenv("TXKPC_TEST_VR");
+  // (TXKPC_TEST_VR=1, tests: the monitor game takes the VR pad path - VR itself needs a headset)
+  g_vr_pads = (_wcsicmp(game.filename().c_str(), L"TxK-Stereo-Capture.exe") == 0 || std::getenv("TXKPC_TEST_VR")) &&
              !std::getenv("TXKPC_OFF");
-  Log("TxK PC beta helper: %ls, %s\n", game.filename().c_str(), g_active ? "menu on" : "forwarding only");
+  Log("TxK PC beta helper: %ls, %s\n", game.filename().c_str(),
+      g_active ? "menu on" : g_vr_pads ? "VR: pads only" : "forwarding only");
+  if (g_vr_pads) {   // (as in monitor mode: the game's import on our function, out of reach of Steam's overlay)
+    void* was = nullptr;
+    if (HookImport("xinput1_3.dll", "#2", reinterpret_cast<void*>(&GameGetState), &was) ||
+        HookImport("xinput1_3.dll", "XInputGetState", reinterpret_cast<void*>(&GameGetState), &was))
+      Log("VR: XInputGetState import -> ours\n");
+  }
   if (!g_active) return;
   g_udir = game.parent_path().parent_path().parent_path();
   settings::SetDefaultText(kDefaults);
@@ -1609,6 +1737,14 @@ void Start() {
 }
 
 DWORD WINAPI GameGetState(DWORD user, XINPUT_STATE* state) {
+  if (!g_active && g_vr_pads) {
+    if (user != 0) return ERROR_DEVICE_NOT_CONNECTED;
+    g_sdl_start = true;   // (no save states in VR: SDL may start at the first call)
+    static unsigned calls = 0;
+    if (++calls == 1 || calls % 2000 == 0) Log("VR XInputGetState: %u calls\n", calls);
+    ReadPad(state);   // (none: an idle pad - still connected)
+    return ERROR_SUCCESS;
+  }
   if (!g_active) {
     GetStateFn f = RealGetState();
     return f ? f(user, state) : ERROR_DEVICE_NOT_CONNECTED;

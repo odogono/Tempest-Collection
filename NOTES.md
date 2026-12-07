@@ -303,7 +303,7 @@ Runs ~4-5x real time headless. Core says 60.054 fps, 48044 Hz; picture 326x240.
   held in a live run. Waiting for: which button, PC or Deck, a video.
 - T2K has a native rotary path (yak.s readrotary / rroco; hidden "Controller Type" option unlocked by Pause on both
   pads on the Options screen, sysflags bit 6; p1 rotary = bit 3) and the Virtual Jaguar core emulates it
-  (RETRO_DEVICE_JAG_ROTARY, mouse X); host.cpp sets plain joypad. Untried.
+  (RETRO_DEVICE_JAG_ROTARY, mouse X); host.cpp sets plain joypad. Not used: see "T2K spinner / mouse" (2026-12-06).
 
 ### T3K save states at 120 Hz (2026-12-01; owner asked 2026-11-27 "can we add them back?")
 - Frogacuda's native states (phase checkpoint + the phase's input / clock journal, replayed muted and verified) only
@@ -341,7 +341,7 @@ Runs ~4-5x real time headless. Core says 60.054 fps, 48044 Hz; picture 326x240.
   pointers at $801136EC: index 6 "ychen" -> 28 = level 29; index 56 -> 128 = level 129; index 57 "chupacabra" toggles
   flag 32 in $801133A8, likely the invulnerability cheat, and unlocks nothing); the end of a game raises it to
   (level - 1) & ~1 (80020BFC; session.context[9] = 0-based level). The setup labels (8001A5F4) print c[3] + 1 and
-  the password for it, and our port refuses c[3] > 127 - so the level-129 password probably stops the game (untested).
+  the password for it. (Our port refused c[3] > 127 until 2026-12-06 - see "T3K NOSDAFLOSSIE crash".)
 - t3k_main.cpp keepProgress(): userdata\t3k_progress.txt (furthest_level=<shown>) records the highest c[3], or what
   the game in progress will credit (so quitting mid-game keeps it); at the main menu / setup c[3] = max(c[3],
   remembered (setting t3k_keep_progress), setting t3k_start_level - 1) = exactly what typing that password does.
@@ -353,6 +353,46 @@ Runs ~4-5x real time headless. Core says 60.054 fps, 48044 Hz; picture 326x240.
   each level start sets $800BA358 = 0 with it (else 0x121), we also set that at once in play. Kept set while on,
   cleared once when switched off (so the typed password still works with the setting off). Tested --check-combat
   level 13, TEMPEST_CHECK_PATTERN=1 (no fire), 3000 updates: off = all 3 lives lost, on = none lost.
+
+### T3K NOSDAFLOSSIE crash (2026-12-06; a player: "entering the level password NOSDAFLOSSIE crashes the game")
+- NOSDAFLOSSIE = password index 56 -> c[3] = 128 = "level 129" (table dumped with T3K_DUMP_AT: 55 "gorau" = 127,
+  56 "nosdaflossie" = 129, 57 "chupacabra" = the cheat). prepare_game_menu_labels refused maximumLevel > 127, so
+  the setup screen after the password failed and the game stopped. The original handles 128 (session: level >
+  maximum -> 128); the label reads table index 56 fine. Cap raised to 128 (no password or game end goes higher);
+  progress file / Start level setting now go to 129 too.
+- Level 129 = the secret level "FATUOUS FLAMINGO FISSION" (own web); plays. Test: logs\ud_pw\t3k_progress.txt
+  furthest_level=129, T3K_CHECK_PROGRESS=1 TEMPEST_CHECK_LEVEL=128 t3k.exe --check-combat (the combat check now takes
+  any unlocked level, one page-down per 8): "Native selected level 129", 1200 updates, pictures ~6100-8000.
+
+### T3K audio late after a freeze (2026-12-05; a player at levels 70-80, Windows 11, .nuz: "game froze a bit,
+    then the audio was off-sync with gameplay")
+- Cause: the mixer's clock is the wall clock (audio_target = (now - epoch) * 500 blocks/s + 16), so after a stall it
+  mixes every missed block in one frame and the host queued them all to SDL: the sound card had played silence
+  meanwhile, so from then on everything sounds late by the freeze's length, for the rest of the session. Small
+  level-start hitches (music decode, 30-120 ms measured) add up the same way over a long game.
+- Measured (--live-check, T3K_AUDIO_LOG=1 prints the queue each 60 frames; T3K_TEST_STALL=<frame>:<ms> freezes once):
+  normal 36-56 ms queued; 1000:1500 -> 1498-1518 ms queued to the end of the run.
+- FIX (native_live_host.h commit_frame): when queued + the new audio > 100 ms, the oldest new audio (the frozen
+  moment) is dropped down to 40 ms (logged with T3K_AUDIO_LOG). Same run: 1464 ms dropped at frame 1001, a real
+  hitch's 118 ms at 4743, ends at 36-42 ms. Without a stall nothing is dropped (46-54 ms). T3K_AUDIO_NO_TRIM=1 = old
+  way. Not tested: the player's own freeze (cause unknown), the Deck (bigger frames at lower rates: queue still under
+  100 ms?).
+
+### T3K level-start sound gap (2026-12-06; after the T2K sound fix, owner: "let's try it for T3K")
+- T3K's mixer follows the wall clock and normally keeps 35-56 ms queued, so drift was never the problem. But with
+  SOUND_LOG=1 (src/audio_pace.cpp now feeds T3K's device too) a --live-check ran dry at ~22.5 s in every run: "53 ms
+  without new sound, 0.2 ms was queued". NUANCE_NUZLOG=1 showed the cause: a track's opening read (2048 sectors =
+  1048576 frames, ~33 s of music) was decoded on the game thread, 33-44 ms; the level-start work around it makes the
+  gap longer than any reasonable cushion. (Later chunks were already prefetched on a worker.)
+- FIX (disc_image.cpp startWarm): at open, a background thread decodes every music segment's opening read with its own
+  file + decoder, exactly as the caller would (19 tracks, 76 MB, ~0.6 s on one core); decodeFrames copies from it
+  ("warm", 0.2 ms). After a warm copy the next prefetch decodes up to its chunk FROM THE START, not by seeking, so
+  every later byte is as before. NUZ_NO_WARM=1 = the old way. Test t3k_disc_warm (ctest; skips without the disc):
+  10 reads incl. interleaved tracks and a replayed track, 28 MB identical warm and cold.
+- Measured after: level 1's track "warm, 0.2 ms on the caller", --live-check 31 s, no underruns. The title track at
+  boot is still read before the warm start is done (decoded, ~44 ms) - while the sound is still priming: no gap.
+- Not tested: the Deck (slower decode: the warm start takes longer; a level started before it finishes decodes on the
+  caller as before). An .iso disc reads raw sectors (no decode, no gap).
 
 ## Tempest 3000 - the Nuance era (HISTORY: replaced by the native T3K on 2026-11-25; kept for reference)
 
@@ -606,6 +646,22 @@ status" (end of the T3K section); per-type details in the PLAN sections above it
   starts TxK-Stereo-Capture.exe; that is the window pushed to the front; XInput needs no focus). Same data folder =
   same save as monitor mode. His launcher's defaults: 2x supersampling, 60 ticks. In VR: LB recentres, Start pauses,
   Y quits from the title. To check with a player's report: the launcher's full screen stays on the monitor meanwhile.
+- VR WITH A PSVR2 (2026-12-06; a player, PSVR2 through SteamVR 2.19.6: "says it is loading but just returns to the
+  launcher"). His openxr.log: "DXGI swapchain formats: 29 91 2 10 24 40 55 45 20" then "Probe stopped: The runtime
+  does not support the selected TxK projection color format" - the probe wants linear R8G8B8A8_UNORM (28); this
+  runtime offers only the sRGB 8-bit ones (29, 91). Same from his TxKLauncher alone (not ours). His probe's env
+  TXK_OPENXR_SRGB=1 ("TxK projection input color: sRGB") fixed it: plays at ~85-90 fps, colours good (player).
+  Launcher: a VR start whose openxr.log changed and has that line starts again at once with TXK_OPENXR_SRGB=1 and
+  remembers it (userdata\txk_pc_vr.txt color = srgb; set for VR starts only, taken away otherwise; logged in
+  txk_pc_start.log "VR colour:"). Test: LAUNCHER_FAKE_OPENXR=1 LAUNCHER_TEST_VR_RETRY_ON="Enumerate runtime
+  extensions" (what a start without a headset stops at), build\userdata txk_version = vr, --select=4 --press-start:
+  one retry with sRGB, file written, no second retry. To tell Frogacuda (an issue on his repo).
+- VR PADS (same player: "no controllers worked (dualsense or ds4)" - his test was his launcher alone, no helper;
+  in the collection the helper only forwarded in VR). The helper now does the pad in VR (g_vr_pads, exe
+  TxK-Stereo-Capture.exe): XInput pads, else SDL's HIDAPI pads (ReadSdlPad, SDL started at the first call - no save
+  states in VR), pad 1 always connected, the game's import on our function (Steam's overlay). No menu / bindings /
+  states / hooks. Test: TXKPC_TEST_VR=1 makes the monitor game take that path: log "VR: pads only", "import -> ours",
+  ~4000 calls in 25 s (the game polls). Presses with a DualSense: owner's hands / the player.
 - OUR MENU IN THE BETA (2026-12-04): src\txkpc\txkpc_helper.cpp, 32-bit xinput1_3.dll (tools\build_txkpc_helper.bat:
   CMake + Ninja + cl in the vcvars32 env, SDL3 static 32-bit, fxc shaders -> build_txkpc\, copied to build\txkpc\;
   packaging -> <play folder>\txkpc\). The launcher copies it into userdata\txk_pc\Game before each start (his
@@ -886,6 +942,28 @@ status" (end of the T3K section); per-type details in the PLAN sections above it
   Tested: save in level 1 -> load at the title (title music paused, level 1's track from 134 s; level 2 played on with
   it, as without a load); save at the title -> load mid-game (handle 007E0005 -> 007E0009), Start: the game paused
   007E0009 and played level 1's track - one track heard throughout. Owner's states from before: need saving again.
+- PLAYER NAME ON THE HIGH SCORES (2026-12-05; owner: the PC beta has the same "last-logged" as the Vita had). The
+  demo's boards are the Vita's (save Game\debug_savedata.dat: "TXKDATA", 3 x 0x134 boards "SCOREL0" + name + 10
+  rows {score, rank, name[20]}). A new row's name = the score object's (ptr at 0x593784, made at 0x404730), name at
+  +0x28, set to "last-logged" at 0x409a93 and never changed; the insert 0x409640 (called 0x409d42) strcpy's it. The
+  loaded save: [0x593830] + 0x8a4 boards (+0x1130 = 1 while read / written; 0x409e6a waits on it); the boards' copy
+  shown: score object +0x8c, 10 x 0x11 (0x409920). Helper ApplyPlayerName (each Present, monitor mode, only with
+  player_name set; guard: "last-logged" at 0x50cbe8): writes the name into the object and renames rows named
+  "last-logged" or high_score_name (the previous name; moved on once the boards were seen) in memory - the game
+  writes them with its next save. Menu GAME > "Player name (high scores)" (menu Text item; keyboard typing: WM_CHAR /
+  Backspace / Home / End fed to menu::HandleEvent from RunMenu's message loop). Same layout in TxK-Desktop.exe.
+  Verified (logs\txkvr, a copy of the play-folder save, player_name = Tester): Options > High Scores, Classic
+  "1. Tester 44400" (was last-logged). Owner, 2026-12-05 (play folder): "it works, new score saved under my name".
+- LEVEL SELECT: 0 LIVES PAST LEVEL 3 (2026-12-05; a player: Classic "START BONUS 0 - BEGIN WITH 0 LIVES" on most
+  levels, lives not shown / 1-ups lost; owner saw it too). The demo's own bug, not the helper's. Per-level "restart
+  best" tables (shared by all modes): game +0x73a0 start bonus, +0x7530 lives - 1 (-1 = not reached), +0x76c0 (10s);
+  copied from / to the save at [0x593830] + 0xc40 / 0xdd0 / 0xf60 (file 0x3a4 / 0x534 / 0x6c4, 100 ints each) by
+  0x438400 / 0x438470. A game starts with lives = +0x7530[level] (0x4314cc): -1 on an unreached level. The select's
+  limit +0x738c (selection clamped at 0x436d4f) is counted at 0x4385f0 (stops ON the first unreached level), then
+  the demo stores 17 over it (0x438621; Frogacuda's mod keeps it, his 0x11 -> 0x63 changes are the game-end level).
+  Helper PatchLevelSelect: that store -> dec [esi+738c] + NOPs (each Present, only over the demo's bytes). Owner's
+  save (levels 1-3 reached; level 10 had bonus 43250 with lives -1 from a broken start): select stops at level 3,
+  a Classic game there shows 3 lives. Owner chose "like the real game" over keeping 1-17 open with 3 lives.
 - TxK PC BETA VR ON THE DECK (owner, 2026-12-04: PC BETA VR offered on the Deck, not on the PC). The PC has no
   OpenXR runtime (the registry value is empty): right. Under Proton the registry names Proton's wineopenxr in every
   prefix (I think), which only passes VR on to a Linux OpenXR runtime. So under Wine the launcher also wants the
@@ -1162,6 +1240,78 @@ emulator) work for T2K? First answer: YES for the 68K game logic - the first por
 - Tests: --stick=F:x,y[:len], --set=stick_mode=aim, --trace=F0:F1 (pos / v / ticks per frame).
   Verified: lr ramps 0.073 -> 0.45 over 14 frames, 2-frame ease; aim up -> top lane, left -> left lane.
   Open webs are not verified yet.
+
+### T2K spinner / mouse (2026-12-06; a player asked about spinner controls)
+- USB spinners show up as mice; t2k.exe used no mouse at all. Chosen (owner): the T3K "mouse with the pad" way, not
+  the game's own rotary mode (hidden Controller Type unlock, and the rotary replaces the pad's directions).
+- t2k.cpp g_mouse: relative mouse X counts x 1/64 lane (T3K's rate) x setting t2k_mouse (default 1, 0 = off; menu
+  CONTROLS "Spinner / mouse", "Spinner direction" = t2k_mouse_reverse) -> lanes still to travel, capped at 3, spent
+  at up to 0.75 lanes a tick through the claw hook's velocity; overrides the stick while travel is left (also with
+  the d-pad held). AfterFrame takes off velocity x ticks, and drops the rest when the claw moved less than half of
+  it (the end of an open web) so turning back answers at once. Kept in Mark / Rewind (run-ahead frames get no new
+  counts). main.cpp: SDL relative mouse mode while on and our menu is closed; counts gathered across presents, given
+  to the first emulated frame; mouse buttons left = fire (B), right = jump (A), middle = Superzapper (Y).
+- Test: --mouse=F:dx[:len] (headless or window) + --trace. Smoke script to play (presses 400..1500 b): 64 counts =
+  1.000 lane exactly; -640 = 3 lanes (cap) in 4 ticks; across lane 0 <-> 15 both ways right; level 8 (open web, 11
+  lanes, cheat_levels=1 + 7 x right in level select): stops at 10.25, leftover dropped, -64 moves back at once.
+- Not tested: a real spinner (counts per turn vary by make; Sensitivity covers it), the Deck trackpad, mouse buttons.
+
+### T2K HUD corners: many lives pulled the warp pyramids left (2026-12-06; a player's report + screenshot) - FIXED
+- The wide-window HUD split (main.cpp, hud_corners) groups screen3's lit columns (gaps of 16+) and sends each group
+  to the nearer top corner. 7-8 lives (setlives: x 48 + 32 per life, max 8, rows 30-46) reach x ~298, under the
+  pyramids (showscore: centres x 256 / 288 / 320, rows ~8-29): one group, centre < 192 -> everything went left and
+  the pyramids sat mid-screen. Fix: the rows 0-29 (score, pyramids) and 30+ (lives) are grouped apart.
+- Repro (window run; --poke now works there too): starting lives 8 = --poke=1:802428:0008 --poke=1:802B76:0008
+  --poke=1:802BD4:0008 (the three `move #3,lives` immediates, text base $802000); pyramids = warpy $E8C4 1 / 0 /
+  FFFF each with show_warpy $E9CE = 1 (frames 1700 / 1720 / 1740); smoke-test presses, --winsize=1280x720
+  --winshot=1900. lives = $7D3C (data base: listing + $4000). logs/livesbug/fixed.png (3 and 8 lives after).
+- Not tested: head-to-head (its HUD is split the same way per band).
+
+### T2K bonus round height: original by default, "Full range" setting (2026-12-06; a player: "up/down inputs randomly lock up")
+- Owner also saw rings too high / low to reach. Source read (yak.s m7run ~4808, inertcon ~18417, run_gate ~4944,
+  courses ~22996); the round is the original 68K code (nothing of ours touches it; input path fine: stick + d-pad
+  feed pad_now U/D). Not run in the emulator - source reading only.
+- Rings are NOT random: 8 fixed course tables (bonus N uses course (N-1)&7 via bolev1). Record = time, x, y, type
+  (1 = zup, 2 = zdn: the arrows, set iycon velocity -/+$80000; 3 = speed up; 4 = end). Hit = |vp - ring| < 8.
+- Height: iycon limits +-$1400000, vp_y = v >> 3 -> pushing reaches +-40 only (rings up to +-47). Beyond that only by
+  an arrow's push or coasting (friction $2000/frame; an arrow coasts ~31 units). TRAP: inertcon stops the velocity
+  dead (instop) when you push toward a limit you are past - holding the arrow's direction kills its push (= "can't
+  go high enough"), and past the limit that direction does nothing (= "inputs lock up"); the other way works.
+- Rings beyond +-47 per bonus 1-8: 10, 0, 17, 17, 10, 33, 33, 0 (bonus 6 / 7 reach +-112). Repro: menu cheat "Warp
+  to a bonus round after this level". Heights: python -I tools/t2k_courses.py reference/tempest2k/src/yak.s.
+- OWNER'S DECISION (first): keep the game as is; asked the player.
+- ADDED 2026-12-06 (owner + player chose it): GAME > "Bonus round height" (t2k_bonus_height): Original (default) /
+  Full range. t2k::BeforeFrame writes iycon maxv / minv ($7D0C / $7D10; iycon = $7CFC, data = listing + $4000) every
+  frame: +-$1400000 or +-$3C00000 (= +-120 > the highest ring 112). Only the bonus round uses iycon; static data, so
+  Original puts the game's own values back at once. Measured (headless, held 320 frames): Original +-40.5 / -40.7,
+  Full range +120.1 / -120.9; the picture at +-120 fine (emulated and remaster window; logs/bonush/heights.png,
+  win_up.png). Repro of a fresh bonus round (~540 frames, 2361-2899): smoke-test presses + --set=cheat_keys=1
+  --poke=1950:E8C4:FFFF --press=2000:start (Option skips level 1 with warpy -1), hold --press=2370:up:320, --peek
+  =2361:2699:7CFC (v; height = v / $80000). logs/m7bug/slot1.state ends after 122 frames: too short for this.
+  Not hand-played: whether every course is comfortable at full range (owner / player to judge).
+
+### T2K sound underruns (2026-12-06; owner: "a little clippy, effects cut each other off"; a Mac player via CrossOver: glitchy)
+- THE CORE'S SOUND IS CLEAN: tools/wav_glitches.py on 92 s of headless level-1 play (--wav, logs/snd/play.wav): peak
+  -8.5 dBFS, nothing near full scale, no flat tops, no isolated jumps (steps >= 4000: none). The volume gain (T2K x2.28)
+  meets the soft limiter (-3 dBFS) only at master 1.0 and only on the loudest peaks (owner's master 0.6: never).
+- THE REAL-TIME PATH RAN DRY: frames are paced by the wall clock; the queue was never managed (no cushion, a whole
+  frame dropped past 100 ms). Measured with SDL's get callback (the device asking for more than is queued = a gap):
+  the queue was a sawtooth (drains ~2 ms a second, then a catch-up frame) with its low point at 0-2 ms, and the device
+  ran dry every few seconds even on the owner's PC (WASAPI, 10 ms periods); random 30 ms stalls (SOUND_TEST_STALL=30,
+  a jittery machine): underruns in most seconds.
+- FIX: src/audio_pace.cpp (shared; t2k + t3k - t81 / txk still queue the old way): a cushion (30 ms, at
+  least 1.5 device periods) held by nudging the playback speed at most 0.5% (SDL_SetAudioStreamFrequencyRatio; in
+  practice +-0.1%), the device primed (paused until the cushion is there) at start and after sound stopped (menu,
+  pause: no sound for 150 ms), an underrun during play raises the cushion 10 ms (to 120 ms) and primes again.
+  Measured: normal 29 s, no underruns; 30 ms stalls 23 s, none (was most seconds); 50 ms stalls: two in the first
+  2 s, cushion 50 ms, then none. Cost: ~25 ms more sound latency.
+- Test switches: SOUND_LOG=1 (per second: underruns, queue range, cushion, speed), SOUND_TARGET_MS=n, SOUND_PACE=0
+  (the old way), SOUND_TEST_STALL=ms (t2k main loop). SDL_AUDIO_DEVICE_SAMPLE_FRAMES had no effect on WASAPI.
+- The first launch of a freshly built exe sits ~25 s before its first frame (scanner?) - not a bug of ours.
+- "Effects cut each other off": not settled - the Imagitec synth's voice priorities (sfx_pri, fox / PLAYFX2) are the
+  original game's; compare with a BigPEmu recording of the same moment before blaming the emulation.
+- Sample table for later native sound: mwenge's book "Tempest vs Tempest" pp. 302-305 (samtab $9AC800: 40-byte
+  entries, name / priority / period / start / length / loop).
 
 ### Buttons, menu, camera (2026-11-08)
 - Game's own button meaning (fire_1/2/3 at yak.s ~23980, changeable in its options): Jag B = fire, A = jump,

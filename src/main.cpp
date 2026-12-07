@@ -11,6 +11,7 @@
 //     --userdata=<dir>                    save folder (default userdata)
 //     --stick=F:x,y[:len]                 hold the left stick at x,y (-1..1) from frame F (default 6 frames)
 //     --set=key=value                     override a settings.txt value
+//     --mouse=F:dx[:len]                  mouse / spinner X counts each frame from frame F (default 1 frame)
 //     --trace=F0:F1                       print the claw state every frame in F0..F1
 //   Keys in the window: Esc / pad Back = settings menu, F2 stick mode, F5 reloads userdata\settings.txt, F11 fullscreen.
 #include <SDL3/SDL.h>
@@ -53,6 +54,7 @@ extern "C" uint32_t vjOPSkipLo, vjOPSkipHi, vjOPSkip2Lo, vjOPSkip2Hi;   // core 
 #include "runlog.h"
 #include "settings.h"
 #include "volume.h"
+#include "audio_pace.h"
 #include "t2k.h"
 
 namespace fs = std::filesystem;
@@ -62,6 +64,7 @@ namespace {
 struct Shot { int frame; std::string path; };
 struct Press { int frame; int btn; int len; };
 struct StickHold { int frame; float x, y; int len; };
+struct MouseMove { int frame; float dx; int len; };
 
 // Keypad names for scripted presses: kp0..kp9, kpstar, kphash -> 100 + bit.
 int KeypadByName(const std::string& n) {
@@ -221,6 +224,7 @@ int main(int argc, char** argv) {
   std::vector<Shot> shots;
   std::vector<Press> presses;
   std::vector<StickHold> sticks;
+  std::vector<MouseMove> mouse_moves;
   std::vector<std::pair<std::string, std::string>> sets;
   int trace0 = -1, trace1 = -1, title_at = -1, save_at = -1, load_at = -1, reset_at = -1;
   std::vector<int> menuback_at;   // --menuback=F[,F..]: B (back) in the game's menus at these frames
@@ -270,6 +274,10 @@ int main(int argc, char** argv) {
       std::string b = v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
       presses.push_back({std::atoi(v.substr(0, c1).c_str()), BtnByName(b),
                          c2 == std::string::npos ? 6 : std::atoi(v.substr(c2 + 1).c_str())});
+    } else if (a.rfind("--mouse=", 0) == 0) {
+      auto v = val("--mouse="); auto c1 = v.find(':'); auto c2 = v.find(':', c1 + 1);
+      mouse_moves.push_back({std::atoi(v.substr(0, c1).c_str()), float(std::atof(v.substr(c1 + 1, c2 - c1 - 1).c_str())),
+                             c2 == std::string::npos ? 1 : std::atoi(v.substr(c2 + 1).c_str())});
     } else if (a.rfind("--stick=", 0) == 0) {
       auto v = val("--stick="); auto c1 = v.find(':'); auto cm = v.find(',', c1); auto c2 = v.find(':', cm);
       sticks.push_back({std::atoi(v.substr(0, c1).c_str()), float(std::atof(v.substr(c1 + 1, cm - c1 - 1).c_str())),
@@ -425,6 +433,8 @@ int main(int argc, char** argv) {
       t2k::Pad tp;
       for (auto& s : sticks)
         if (f >= s.frame && f < s.frame + s.len) { tp.lx = s.x; tp.ly = s.y; }
+      for (auto& m : mouse_moves)
+        if (f >= m.frame && f < m.frame + m.len) tp.mouse_dx += m.dx;
       for (int m : menuback_at)
         if (f == m) {
           std::fprintf(stderr, "frame %d: menu back (%s)\n", f, t2k::MenuScreen() ? "menu" : "not a menu");
@@ -532,9 +542,10 @@ int main(int argc, char** argv) {
   Sharp pic_sharp, hud_sharp;
   SDL_Texture* hudtex = nullptr;   // the HUD strip (screen3), 384 x 48
 
-  SDL_AudioSpec spec{SDL_AUDIO_S16, 2, int(host::SampleRate())};
-  SDL_AudioStream* audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-  if (audio) SDL_ResumeAudioStreamDevice(audio);
+  // Sound: a steady cushion queued for the device (audio_pace.h). Test SOUND_TEST_STALL=ms: a random stall of up to
+  // that long on about one present in 20 (imitates a jittery machine, e.g. Wine / CrossOver).
+  SDL_AudioStream* audio = audio_pace::Open(host::SampleRate());
+  static const int sound_stall = std::getenv("SOUND_TEST_STALL") ? std::atoi(std::getenv("SOUND_TEST_STALL")) : 0;
 
   auto set_fullscreen = [&](bool on) {
     SDL_SetWindowFullscreen(win, on);
@@ -718,6 +729,14 @@ int main(int argc, char** argv) {
       vjOPSkip2Hi = fb ? 0x134800u + 0x34800u : 0;   // (screensize: 384 x 280 words)
     }
     const uint64_t perf_t0 = perf::Now();
+    // Mouse / spinner: relative X, gathered across presents (a 120 Hz display shows two per emulated frame) and
+    // handed to the first frame emulated; buttons held on every frame. Relative mode (cursor caught) while it is on.
+    static float mouse_dx = 0;
+    float mx = 0, my = 0;
+    const SDL_MouseButtonFlags mouse_buttons = SDL_GetRelativeMouseState(&mx, &my);
+    const bool mouse_on = settings::Num("t2k_mouse", 1) > 0 && !menu::IsOpen();
+    SDL_SetWindowRelativeMouseMode(win, mouse_on);
+    mouse_dx = mouse_on ? mouse_dx + mx : 0;
     perf::Count("frames emulated", todo);
     perf::Count("run-ahead frames", todo > 0 ? run_ahead : 0);
     for (int i = 0; i < todo; ++i) {
@@ -725,6 +744,14 @@ int main(int argc, char** argv) {
       // In the game's menus pad B means back: kept away from the game (where any button confirms).
       host::Input in = ReadPad(pad, t2k::MenuScreen() ? held & ~2u : held, keys, &tp);
       if (t2k::MenuTick()) in.buttons |= 1u << host::B;
+      if (mouse_on) {
+        if (mouse_buttons & SDL_BUTTON_LMASK) in.buttons |= 1u << host::B;   // fire
+        if (mouse_buttons & SDL_BUTTON_RMASK) in.buttons |= 1u << host::A;   // jump
+        if (mouse_buttons & SDL_BUTTON_MMASK) in.buttons |= 1u << host::Y;   // Superzapper
+        if (i == 0) { tp.mouse_dx = mouse_dx; mouse_dx = 0; }
+      }
+      for (auto& m : mouse_moves)   // test: --mouse in a window run too
+        if (int(frame_count) >= m.frame && int(frame_count) < m.frame + m.len) tp.mouse_dx += m.dx;
       // Test: --press in a window run too (RetroPad buttons, at the frame count; not the arcade / keypad names).
       for (auto& p : presses)
         if (p.btn >= 0 && p.btn < 100 && int(frame_count) >= p.frame && int(frame_count) < p.frame + p.len)
@@ -732,6 +759,11 @@ int main(int argc, char** argv) {
       if (music_frames > 0) { in.buttons |= 1u << host::X; --music_frames; }
       if (quiet_frames > 0) --quiet_frames;
       host::SetInput(0, in);
+      for (auto& p : pokes)   // test: --poke in a window run too
+        if (int(frame_count) == p.frame) {
+          jagMemSpace[p.addr & 0xFFFFFF] = uint8_t(p.value >> 8);
+          jagMemSpace[(p.addr + 1) & 0xFFFFFF] = uint8_t(p.value);
+        }
       t2k::BeforeFrame(tp);
       host::SetVideoEnabled(i == todo - 1 && run_ahead == 0);   // (catch-up frames / the frame before run-ahead: unseen)
       host::RunFrame();
@@ -741,22 +773,24 @@ int main(int argc, char** argv) {
       if (run_ahead > 0 && i == todo - 1) {
         remaster::AfterFrame(false);
         perf::Span sp("  of it run-ahead");
-        RunAhead(run_ahead, in, tp);
+        t2k::Pad ahead = tp;
+        ahead.mouse_dx = 0;   // (already counted in the real frame)
+        RunAhead(run_ahead, in, ahead);
       } else {
         remaster::AfterFrame(i == todo - 1 || run_ahead == 0);
       }
       if (++frame_count % 60 == 0) eeprom.SaveIfChanged();
       auto& a = host::Audio();
       if (audio && !a.empty()) {
-        // Keep the queue short: drop audio if more than ~100 ms is waiting.
-        if (SDL_GetAudioStreamQueued(audio) < int(host::SampleRate() * 4 / 10))
-          volume::Put(audio, a.data(), a.size());
+        audio_pace::Put(a.data(), a.size());
       }
       a.clear();
     }
 
     perf_t1 = SDL_GetTicksNS();
     perf::Add("emulate", perf_t1 - perf_t0);
+    if (sound_stall > 0 && SDL_rand(20) == 0) SDL_Delay(Uint32(SDL_rand(sound_stall) + 1));
+    audio_pace::Tick();
     perf::Add("input + events", perf_t0 - now);
     int ww = 0, wh = 0;
     SDL_GetRenderOutputSize(ren, &ww, &wh);
@@ -920,7 +954,7 @@ int main(int argc, char** argv) {
                              float(settings::Num("remaster_shot_size", 0.5)));
         remaster::SetPowerUps(float(settings::Num("remaster_pup_floor", 0.7)),
                               float(settings::Num("remaster_pup_glow", 1.0)));
-        remaster::SetSpawnSize(float(settings::Num("remaster_spawn_size", 1.3)));
+        remaster::SetSpawnSize(float(settings::Num("remaster_spawn_size", 2.5)));
         // Blend between the last two frames by how far real time is into the current frame's slot (the frame
         // due at next - frame_ns was just emulated). Paused / menu: the latest frame. The time is the loop's start
         // (blend_now: just after the last present returned, on the display's refresh grid), not the clock at the
@@ -986,24 +1020,30 @@ int main(int argc, char** argv) {
         // The strip's content in clusters (columns with pixels, gaps of 16+ empty columns between them), each to
         // the nearer top corner whole: score / lives (however many lives) left, the warp pyramids right; head to
         // head, player 1 left and player 2 right. (Fixed zones cut a long lives row and the pyramids in two.)
-        std::vector<bool> lit(384, false);
-        for (int hy = 0; hy < hud_h; ++hy)
-          for (int hx = 0; hx < 384 && hx < int(hud.width); ++hx)
-            if (hud.pixels[size_t(hy) * hud.width + hx]) lit[hx] = true;
-        auto part = [&](float x0, float x1, float dx, float dy) {
-          SDL_FRect s{x0, 0, x1 - x0, float(hud_h)};
-          SDL_FRect d{dst.x + (x0 + kHudX) * sx + dx, dst.y + kHudY * sy + dy, (x1 - x0) * sx, hud_h * sy};
+        // Two bands of rows, clustered apart: the score and the warp pyramids (rows 0-29) and the lives row
+        // (setlives: rows 30-46). With 7-8 lives the lives row reaches under the pyramids; clustered together they
+        // were one group and the pyramids went left with the lives (a player's report).
+        auto part = [&](float x0, float x1, int y0, int y1, float dx, float dy) {
+          SDL_FRect s{x0, float(y0), x1 - x0, float(y1 - y0)};
+          SDL_FRect d{dst.x + (x0 + kHudX) * sx + dx, dst.y + (kHudY + y0) * sy + dy, (x1 - x0) * sx, (y1 - y0) * sy};
           blit(hud_sharp, hudtex, &s, &d);
         };
-        for (int x = 0; x < 384;) {
-          if (!lit[x]) { ++x; continue; }
-          int x0 = x, x1 = x, gap = 0;
-          for (; x < 384 && gap < 16; ++x) {
-            if (lit[x]) x1 = x, gap = 0;
-            else ++gap;
+        constexpr int kLivesRow = 30;
+        for (auto [y0, y1] : {std::pair{0, std::min(kLivesRow, hud_h)}, std::pair{std::min(kLivesRow, hud_h), hud_h}}) {
+          std::vector<bool> lit(384, false);
+          for (int hy = y0; hy < y1; ++hy)
+            for (int hx = 0; hx < 384 && hx < int(hud.width); ++hx)
+              if (hud.pixels[size_t(hy) * hud.width + hx]) lit[hx] = true;
+          for (int x = 0; x < 384;) {
+            if (!lit[x]) { ++x; continue; }
+            int x0 = x, x1 = x, gap = 0;
+            for (; x < 384 && gap < 16; ++x) {
+              if (lit[x]) x1 = x, gap = 0;
+              else ++gap;
+            }
+            bool left = (x0 + x1) / 2 < 192;
+            part(float(std::max(0, x0 - 2)), float(std::min(384, x1 + 3)), y0, y1, left ? -dst.x : dst.x, -dst.y);
           }
-          bool left = (x0 + x1) / 2 < 192;
-          part(float(std::max(0, x0 - 2)), float(std::min(384, x1 + 3)), left ? -dst.x : dst.x, -dst.y);
         }
       }
       if (!scar_scene) {   // the feedback starts from what was shown last
@@ -1060,7 +1100,7 @@ int main(int argc, char** argv) {
 
   eeprom.SaveIfChanged();
   host::Unload();
-  if (audio) SDL_DestroyAudioStream(audio);
+  audio_pace::Close();
   crt::Shutdown();
   SDL_DestroyRenderer(ren);
   dock_window.Reset();

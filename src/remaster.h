@@ -69,7 +69,7 @@ void SetEffects(float bolt_width, bool bolt_glow, float particle_size, float sho
 // Settings remaster_pup_floor (power-up ring minimum brightness 0-1, 0 = the original depth fade; default 0.7),
 // remaster_pup_glow (glow on the rings, 0 = off; default 1).
 void SetPowerUps(float floor, float glow);
-// Setting remaster_spawn_size: the red spawn markers of enemies coming in (draw_pel), x their size (default 1.3).
+// Setting remaster_spawn_size: the red spawn markers of enemies coming in (draw_pel), x their size (default 2.5; owner 2026-12-06).
 void SetSpawnSize(float scale);
 bool Enabled();
 

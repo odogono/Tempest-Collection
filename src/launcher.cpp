@@ -1501,6 +1501,12 @@ int main(int argc, char** argv) {
   uint64_t child_started = 0, child_first_push = 0;
   int child_pushed = 0;        // times the game's window was brought to the front
   const wchar_t* child_window_exe = nullptr;   // the game's window belongs to this program, not `child` (TxK PC beta)
+  // TxK PC beta in VR: his probe asks the runtime for a linear colour swap chain by default; SteamVR with a PSVR2 offers
+  // only sRGB ones (a player, 2026-12-06: "Probe stopped: The runtime does not support the selected TxK projection
+  // color format"; his TXK_OPENXR_SRGB=1 fixed it, colours good). When a VR start ends with that line in this start's
+  // openxr.log, start again at once with TXK_OPENXR_SRGB=1 and remember it (userdata\txk_pc_vr.txt color=srgb).
+  int txk_vr_i = -1;            // the game index of a VR start that may be retried
+  fs::file_time_type txk_vr_log_before{};
   const wchar_t* steam_wait = nullptr;   // a Steam game's program we wait to appear (then it is `child`)
   uint64_t steam_wait_start = 0, last_push = 0;
   // Under Proton (the Deck): a started Steam game is watched in Linux's process list; when it ends the launcher takes
@@ -1676,6 +1682,16 @@ int main(int argc, char** argv) {
     if (std::strcmp(g.id, "txk") == 0 && TxkPcChosen()) {   // the 2015 PC beta: Frogacuda's launcher (monitor / VR)
       const bool vr = TxkVersion() == "vr";
       const fs::path dir = FindTxkPc(base), exe = dir / "TxKLauncher.exe";
+      const fs::path vr_file = udir / "txk_pc_vr.txt", xr_log = udir / "txk_pc" / "openxr.log";
+      const bool srgb = vr && FileSetting(vr_file, "color", "auto") == "srgb";
+      // (inherited by his launcher and its probe; set only for VR with sRGB, else taken away)
+      SetEnvironmentVariableW(L"TXK_OPENXR_SRGB", srgb ? L"1" : nullptr);
+      txk_vr_i = vr && !srgb ? i : -1;
+      {
+        std::error_code ec;
+        txk_vr_log_before = fs::last_write_time(xr_log, ec);
+        if (ec) txk_vr_log_before = {};
+      }
       // (both modes share the data folder: one save; VR renders through his txk_openxr_probe.exe host)
       std::wstring cmd = L"\"" + exe.wstring() + L"\" --launch " + (vr ? L"vr" : L"monitor") + L" --source \"" + dir.wstring() +
                          L"\" --data-dir \"" + (udir / "txk_pc").wstring() + L"\"";
@@ -1715,6 +1731,7 @@ int main(int argc, char** argv) {
           start_log += "WINEDLLOVERRIDES=" + PathUtf8(fs::path(b.data())) + "\n";
         else
           start_log += "WINEDLLOVERRIDES not set\n";
+        if (vr) start_log += std::string("VR colour: ") + (srgb ? "sRGB (TXK_OPENXR_SRGB=1)" : "his default") + "\n";
         start_log += "run " + PathUtf8(fs::path(cmd)) + "\n";
         std::error_code ec;
         fs::create_directories(udir / "logs", ec);
@@ -2274,6 +2291,25 @@ int main(int argc, char** argv) {
       if (WaitForSingleObject(child, 50) == WAIT_OBJECT_0) {
         CloseHandle(child);
         child = nullptr;
+        if (const int vr_i = txk_vr_i; vr_i >= 0) {   // a VR start of the PC beta: the colour format refused?
+          txk_vr_i = -1;
+          const fs::path xr_log = udir / "txk_pc" / "openxr.log";
+          std::error_code ec;
+          const auto t = fs::last_write_time(xr_log, ec);
+          std::ifstream f(xr_log, std::ios::binary);
+          const std::string text((std::istreambuf_iterator<char>(f)), {});
+          if (!ec && t != txk_vr_log_before &&
+              // (LAUNCHER_TEST_VR_RETRY_ON=<text>, tests: retry on another line - without a headset his probe stops
+              // at "Enumerate runtime extensions")
+              text.find(std::getenv("LAUNCHER_TEST_VR_RETRY_ON") ? std::getenv("LAUNCHER_TEST_VR_RETRY_ON")
+                                                                  : "does not support the selected TxK projection color format") !=
+                  std::string::npos) {
+            std::fprintf(stderr, "launcher: VR colour format refused - starting again with sRGB\n");
+            SaveFileSetting(udir / "txk_pc_vr.txt", "color", "srgb");
+            start(vr_i);
+            continue;
+          }
+        }
         starting.clear();
         reload_games();
         SDL_RaiseWindow(win);
