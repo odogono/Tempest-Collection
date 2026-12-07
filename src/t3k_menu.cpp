@@ -47,11 +47,11 @@ void Install(bool from_launcher,bool profile_mode) {
   p.Choice("Volume", "volume", {"0", "0.25", "0.5", "0.75", "1", "1.25", "1.5"},
            {"Off", "25%", "50%", "75%", "100%", "125%", "150%"})->def_value = "1";
   p.Button("Restart the game", kRestart, true);
-  // Level progress (t3k_main.cpp keepProgress): the game's own password levels 17, 19 .. 127; applied at the main menu.
+  // Level progress (t3k_main.cpp keepProgress): the game's own password levels 17, 19 .. 129; applied at the main menu.
   p.Choice("Remember furthest level", "t3k_keep_progress", {"1", "0"}, {"On", "Off"});
   {
     std::vector<std::string> values{"0"}, names{"Default"};
-    for (int level = 17; level <= 127; level += 2) { values.push_back(std::to_string(level)); names.push_back(std::to_string(level)); }
+    for (int level = 17; level <= 129; level += 2) { values.push_back(std::to_string(level)); names.push_back(std::to_string(level)); }
     p.Choice("Start level (as its password)", "t3k_start_level", values, names);
   }
   auto originalCadence=[profile_mode]{return !profile_mode;};

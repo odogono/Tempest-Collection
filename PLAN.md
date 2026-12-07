@@ -1509,6 +1509,9 @@ features unless they are rebuilt.
   (had to quit). Not seen again; usually fine on both devices. No log then; since fd6dc62 every game started by the
   launcher logs to userdata\logs\<game>.log (TxK: a heartbeat every 600 frames with sound samples / peak). If it
   comes back: read txk.log (or txk.old.log if TxK was started again since).
+- TxK (Vita3K) crashed once at the title in the v1.6.1 smoke test (2026-12-05: exit 3221225477 = access violation,
+  no picture); 3 reruns passed, nothing in txk.exe / the core changed since v1.6.0. If it comes back: run
+  smoke_test --only txk in a loop and keep the crash's log.
 
 ### Decided against / parked (owner 2026-11-17)
 - Launcher: high scores on the panels (too cluttered), remembering the last game, a controls card - no.

@@ -2023,8 +2023,8 @@ void DrawRipple(SDL_Renderer* ren, const RippleCall& r, const SDL_FRect& dst, fl
 // mode7, per scanline k = 128 .. 1 (from line 0 down when yfront < 0, else from 239 up): z = |yfront| / k (16:16)
 // (stop at z_max); scale = ($4000 - sine[(z >> 11) + phase] * 8) * z; source row = |((offset + $FF000 z) & $FFFFFF)
 // - $7FFFFF| & $7FFFFF (a ping-pong); source x = xcentre - $300000 z + i * scale for dest pixel i; dimmed by
-// 128 z / z_max intensity steps. The original clips at the image's 320 columns; ours runs on into the image's mirror
-// (wrap addressing on a 640-wide image + mirror) across the whole view, so the ceiling fills wide windows.
+// 128 z / z_max intensity steps. Clipped to the image's 320 columns as the original (a ribbon; until 2026-12-06 ours
+// ran on into the image's mirror across the whole view - the owner preferred the original's ribbon).
 void DrawM7(SDL_Renderer* ren, const M7Call& m, const SDL_FRect& dst, float sx, float sy) {
   // Horizontal mip levels (640, 320, 160, 80, 40 wide; each the one above with pixel pairs averaged; the image +
   // its mirror stays seamless): a far line squeezes many texels into a pixel and takes the level that matches.
@@ -2082,8 +2082,13 @@ void DrawM7(SDL_Renderer* ren, const M7Call& m, const SDL_FRect& dst, float sx, 
     // texels (of the full image) a window pixel -> the level
     double texels = std::fabs(scale / 65536.0) / std::max(0.001f, sx);
     int lv = std::clamp(int(std::floor(std::log2(std::max(1.0, texels)))), 0, kLevels - 1);
-    float u0 = float((sx0 + gx0 * scale) / 65536.0 / 640.0), u1 = float((sx0 + gx1 * scale) / 65536.0 / 640.0);
-    float x0 = dst.x + float(gx0 + g_ox) * sx, x1 = dst.x + float(gx1 + g_ox) * sx;
+    // As the original: only the image's 320 source columns are drawn (a ribbon with edges that weaves with the
+    // ripple), wherever they fall in the view - a wide window shows the ribbon whole, the sky either side of it.
+    if (scale <= 0) continue;
+    const double ga = std::max(gx0, -sx0 / scale), gb = std::min(gx1, (320.0 * 65536.0 - sx0) / scale);
+    if (gb <= ga) continue;
+    float u0 = float((sx0 + ga * scale) / 65536.0 / 640.0), u1 = float((sx0 + gb * scale) / 65536.0 / 640.0);
+    float x0 = dst.x + float(ga + g_ox) * sx, x1 = dst.x + float(gb + g_ox) * sx;
     float y0 = dst.y + (line + g_oy) * sy, y1 = y0 + sy;
     SDL_FColor c{shade, shade, shade, 1};
     auto& vv = v[lv];
