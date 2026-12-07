@@ -1,0 +1,66 @@
+# Native macOS arm64 CI on almere (local backend).
+# Replaces the GitHub-hosted macos-15 workflow, which frequently hit capacity limits.
+#
+# Host prerequisites on the agent PATH: Xcode CLT/SDK (clang, codesign, hdiutil),
+# cmake, ninja, python3, and git. Woodpecker repo settings must require approval
+# for fork PRs because backend: local runs directly on the host.
+when:
+  - event: pull_request
+    branch: macos
+  - event: push
+    branch: macos
+  - event: manual
+
+labels:
+  platform: darwin/arm64
+  backend: local
+
+clone:
+  - name: git
+    image: woodpeckerci/plugin-git:2.10.1
+
+steps:
+  - name: hygiene
+    image: bash
+    commands:
+      - python3 tools/check_repo_hygiene.py
+
+  - name: sdl3
+    image: bash
+    commands:
+      - |
+        set -euo pipefail
+        SDL_HASH="$(shasum -a 256 tools/get_third_party.sh | awk '{print $1}')"
+        CACHE_DIR="$HOME/woodpecker/cache/tempest-collection"
+        SDL_CACHE="$CACHE_DIR/sdl-${SDL_HASH}"
+        if [ ! -d "$SDL_CACHE" ]; then
+          mkdir -p "$CACHE_DIR"
+          bash tools/get_third_party.sh sdl
+          TMP="$SDL_CACHE.tmp.$$"
+          mv third_party/SDL "$TMP"
+          python3 -c '
+        import errno, os, sys
+        try:
+            os.rename(sys.argv[1], sys.argv[2])
+        except OSError as e:
+            if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
+        ' "$TMP" "$SDL_CACHE"
+          rm -rf "$TMP"
+          for old in "$CACHE_DIR"/sdl-*; do
+            case "$old" in
+              "$SDL_CACHE"|"$CACHE_DIR"/sdl-*.tmp.*) ;;
+              *) rm -rf "$old" ;;
+            esac
+          done
+        fi
+        ln -sfn "$SDL_CACHE" third_party/SDL
+
+  - name: build-and-test
+    image: bash
+    environment:
+      DMG_NO_FINDER: '1'
+    commands:
+      - cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
+      - cmake --build build -j
+      - ctest --test-dir build --output-on-failure -j
