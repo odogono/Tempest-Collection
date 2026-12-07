@@ -16,7 +16,8 @@
 #   VITA3K_BUILD_DIR          Vita3K CMake build directory (default: $ROOT/build_vita3k)
 #   TXK_CORE_PATH             Path to vita3k_libretro.dylib (default: $VITA3K_BUILD_DIR/lib/Release or $BUILD_DIR)
 #   TXK_MOLTENVK_PATH         Path to pinned libMoltenVK.dylib (default: $VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS or $BUILD_DIR)
-#   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: $ROOT/build_libsndfile/libsndfile.1.dylib, else Homebrew)
+#   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: $ROOT/build_libsndfile/libsndfile.1.dylib, $TEMPEST_MACOS_CACHE, else Homebrew)
+#   TEMPEST_MACOS_CACHE       Shared cache dir for prebuilt dylibs across worktrees (default: $HOME/.cache/tempest-collection/macos)
 #   CODESIGN_IDENTITY         codesign signing identity (default: "-" for ad-hoc signing; non-"-" enables Hardened Runtime + --timestamp and signs .dmg)
 #   NOTARY_KEYCHAIN_PROFILE   notarytool keychain profile name for --notarize (takes precedence over ASC API key vars)
 #   NOTARY_KEYCHAIN           Optional keychain path passed via --keychain alongside NOTARY_KEYCHAIN_PROFILE
@@ -32,6 +33,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+MACOS_CACHE_DIR="${TEMPEST_MACOS_CACHE:-$HOME/.cache/tempest-collection/macos}"
 MAME_SRC_DIR="${MAME_SRC_DIR:-$ROOT/third_party/mame-libretro}"
 VITA3K_SRC_DIR="${VITA3K_SRC_DIR:-$ROOT/third_party/vita3k-libretro}"
 VITA3K_BUILD_DIR="${VITA3K_BUILD_DIR:-$ROOT/build_vita3k}"
@@ -177,6 +179,7 @@ if [ "$SKIP_BUILD" = "0" ]; then
     BUILD_FLAGS+=(--allow-missing-vita3k)
   fi
   BUILD_DIR="$BUILD_DIR" \
+    TEMPEST_MACOS_CACHE="$MACOS_CACHE_DIR" \
     MAME_SRC_DIR="$MAME_SRC_DIR" \
     VITA3K_SRC_DIR="$VITA3K_SRC_DIR" \
     VITA3K_BUILD_DIR="$VITA3K_BUILD_DIR" \
@@ -184,13 +187,16 @@ if [ "$SKIP_BUILD" = "0" ]; then
     bash "$ROOT/tools/build_macos.sh" ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
 fi
 
-# Locate tempest_libretro.dylib (honoring T81_CORE_PATH and MAME_SRC_DIR before BUILD_DIR fallback).
+# Locate tempest_libretro.dylib (honoring T81_CORE_PATH and MAME_SRC_DIR before BUILD_DIR and cache fallback).
 MAME_CORE="${T81_CORE_PATH:-}"
 if [ -z "$MAME_CORE" ]; then
   if [ -f "$MAME_SRC_DIR/tempest_libretro.dylib" ]; then
     MAME_CORE="$MAME_SRC_DIR/tempest_libretro.dylib"
   elif [ -f "$BUILD_DIR/tempest_libretro.dylib" ]; then
     MAME_CORE="$BUILD_DIR/tempest_libretro.dylib"
+  elif [ -f "$MACOS_CACHE_DIR/tempest_libretro.dylib" ]; then
+    MAME_CORE="$MACOS_CACHE_DIR/tempest_libretro.dylib"
+    echo "== Using cached MAME Tempest core: $MAME_CORE"
   fi
 fi
 if [ -z "$MAME_CORE" ] || [ ! -f "$MAME_CORE" ]; then
@@ -203,13 +209,16 @@ if [ -z "$MAME_CORE" ] || [ ! -f "$MAME_CORE" ]; then
   fi
 fi
 
-# Locate vita3k_libretro.dylib and pinned libMoltenVK.dylib (honoring explicit paths and VITA3K_BUILD_DIR before BUILD_DIR fallback).
+# Locate vita3k_libretro.dylib and pinned libMoltenVK.dylib (honoring explicit paths and VITA3K_BUILD_DIR before BUILD_DIR and cache fallback).
 VITA3K_CORE="${TXK_CORE_PATH:-}"
 if [ -z "$VITA3K_CORE" ]; then
   if [ -f "$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib" ]; then
     VITA3K_CORE="$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib"
   elif [ -f "$BUILD_DIR/vita3k_libretro.dylib" ]; then
     VITA3K_CORE="$BUILD_DIR/vita3k_libretro.dylib"
+  elif [ -f "$MACOS_CACHE_DIR/vita3k_libretro.dylib" ]; then
+    VITA3K_CORE="$MACOS_CACHE_DIR/vita3k_libretro.dylib"
+    echo "== Using cached Vita3K core: $VITA3K_CORE"
   fi
 fi
 MOLTENVK_LIB="${TXK_MOLTENVK_PATH:-}"
@@ -218,6 +227,9 @@ if [ -z "$MOLTENVK_LIB" ]; then
     MOLTENVK_LIB="$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib"
   elif [ -f "$BUILD_DIR/libMoltenVK.dylib" ]; then
     MOLTENVK_LIB="$BUILD_DIR/libMoltenVK.dylib"
+  elif [ -f "$MACOS_CACHE_DIR/libMoltenVK.dylib" ]; then
+    MOLTENVK_LIB="$MACOS_CACHE_DIR/libMoltenVK.dylib"
+    echo "== Using cached MoltenVK: $MOLTENVK_LIB"
   fi
 fi
 BUNDLE_TXK=1
@@ -244,12 +256,15 @@ for bin in "${REQUIRED_BINS[@]}"; do
   fi
 done
 
-# Locate libsndfile dylib (unless --no-libsndfile): prefer self-contained build_libsndfile/libsndfile.1.dylib over Homebrew.
+# Locate libsndfile dylib (unless --no-libsndfile): prefer self-contained build_libsndfile or shared cache over Homebrew.
 SNDFILE_SRC="${LIBSNDFILE_PATH:-}"
 SNDFILE_FROM_HOMEBREW=0
 if [ "$NO_LIBSNDFILE" = "0" ] && [ -z "$SNDFILE_SRC" ]; then
   if [ -f "$ROOT/build_libsndfile/libsndfile.1.dylib" ]; then
     SNDFILE_SRC="$ROOT/build_libsndfile/libsndfile.1.dylib"
+  elif [ -f "$MACOS_CACHE_DIR/libsndfile.1.dylib" ]; then
+    SNDFILE_SRC="$MACOS_CACHE_DIR/libsndfile.1.dylib"
+    echo "== Using cached libsndfile: $SNDFILE_SRC"
   else
     for cand in \
       /opt/homebrew/opt/libsndfile/lib/libsndfile.1.dylib \

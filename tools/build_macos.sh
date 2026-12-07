@@ -14,11 +14,13 @@
 #   VITA3K_BUILD_DIR          Vita3K CMake build directory (default: $ROOT/build_vita3k)
 #   TXK_CORE_PATH             Path to built vita3k_libretro.dylib (default: $VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib)
 #   TXK_MOLTENVK_PATH         Path to pinned libMoltenVK.dylib (default: $VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib)
+#   TEMPEST_MACOS_CACHE       Shared cache dir for prebuilt dylibs across worktrees (default: $HOME/.cache/tempest-collection/macos)
 #   MACOSX_DEPLOYMENT_TARGET  macOS minimum deployment target (default: 13.3)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+MACOS_CACHE_DIR="${TEMPEST_MACOS_CACHE:-$HOME/.cache/tempest-collection/macos}"
 MAME_SRC_DIR="${MAME_SRC_DIR:-$ROOT/third_party/mame-libretro}"
 CORE_PATH="${T81_CORE_PATH:-$MAME_SRC_DIR/tempest_libretro.dylib}"
 VITA3K_SRC_DIR="${VITA3K_SRC_DIR:-$ROOT/third_party/vita3k-libretro}"
@@ -61,6 +63,23 @@ done
 if [ ! -d "$ROOT/third_party/SDL" ]; then
   echo "error: $ROOT/third_party/SDL missing; run: bash tools/get_third_party.sh sdl" >&2
   exit 1
+fi
+
+# Fall back to shared prebuilt core cache when explicit env overrides and local builds are absent.
+if [ -z "${T81_CORE_PATH:-}" ] && [ ! -f "$CORE_PATH" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$MAME_SRC_DIR" ]; }; then
+  if [ -f "$MACOS_CACHE_DIR/tempest_libretro.dylib" ]; then
+    CORE_PATH="$MACOS_CACHE_DIR/tempest_libretro.dylib"
+  fi
+fi
+if [ -z "${TXK_CORE_PATH:-}" ] && [ ! -f "$TXK_CORE" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$VITA3K_SRC_DIR" ]; }; then
+  if [ -f "$MACOS_CACHE_DIR/vita3k_libretro.dylib" ]; then
+    TXK_CORE="$MACOS_CACHE_DIR/vita3k_libretro.dylib"
+  fi
+fi
+if [ -z "${TXK_MOLTENVK_PATH:-}" ] && [ ! -f "$TXK_MOLTENVK" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$VITA3K_SRC_DIR" ]; }; then
+  if [ -f "$MACOS_CACHE_DIR/libMoltenVK.dylib" ]; then
+    TXK_MOLTENVK="$MACOS_CACHE_DIR/libMoltenVK.dylib"
+  fi
 fi
 
 if [ "$SKIP_CORES" = "0" ]; then

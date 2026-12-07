@@ -3,7 +3,7 @@
 - **Date:** 2026-12-04
 - **Verdict:** **GO — Option 1 (`NSApplicationActivationPolicyAccessory` on `--from-launcher` children + launcher activation forwarding)**
 - **Reference prototype branch:** `spike/macos-dock-identity` (commit `602173e`, unmerged reference code)
-- **Architecture decision:** [ADR 0005: Use Accessory activation policy and launcher activation forwarding for macOS child games](adr/0005-macos-accessory-child-dock-identity.md)
+- **Architecture decision:** [ADR 0006: Use Accessory activation policy and launcher activation forwarding for macOS child games](adr/0006-macos-accessory-child-dock-identity.md)
 - **Follow-up implementation issue:** [#44](https://github.com/odogono/Tempest-Collection/issues/44)
 - **Test environment:** Apple Silicon (`arm64`), macOS 27.2.1 (26B131), AppleClang 21.0.0.21000334, SDL 3.4.16, CMake + Ninja, ad-hoc Hardened Runtime (`codesign --sign - --options runtime`)
 - **Test assets (local only, never committed):** `tempest.zip` (`t81`), `Tempest 2000 (1994).jag` (`t2k`), `Tempest 3000.mdf`/`.mds` (**Native T3K** `t3k`), USA unpacked TxK `PCSE00397` + system **Vita Firmware** `PSVUPDAT.PUP` (`txk`)
