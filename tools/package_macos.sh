@@ -26,6 +26,8 @@
 #   MACOSX_DEPLOYMENT_TARGET  Target minimum macOS version for built binaries (default: 13.3)
 #   APP_VERSION               CFBundleShortVersionString / CFBundleVersion (default: root VERSION file, else latest v* git tag)
 #   APP_BUNDLE_ID             CFBundleIdentifier (default: io.github.odogono.TempestCollection)
+#   DMG_NO_FINDER             Set to 1 to skip Finder AppleScript window layout when building --dmg
+#   DMG_REQUIRE_FINDER        Set to 1 to fail --dmg if Finder window layout cannot be applied (default: 0, warn and continue)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -279,7 +281,15 @@ fi
 OUT_PARENT="$(dirname "$APP_OUT")"
 mkdir -p "$OUT_PARENT"
 STAGE_TMP="$(mktemp -d "$OUT_PARENT/.tempest_stage.XXXXXX")"
-trap 'rm -rf "$STAGE_TMP"' EXIT
+DMG_ATTACH_DEV=""
+cleanup_stage() {
+  if [ -n "${DMG_ATTACH_DEV:-}" ]; then
+    hdiutil detach "$DMG_ATTACH_DEV" -quiet >/dev/null 2>&1 || hdiutil detach "$DMG_ATTACH_DEV" -force -quiet >/dev/null 2>&1 || true
+    DMG_ATTACH_DEV=""
+  fi
+  rm -rf "$STAGE_TMP"
+}
+trap cleanup_stage EXIT
 STAGE_APP="$STAGE_TMP/$(basename "$APP_OUT")"
 CONTENTS="$STAGE_APP/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
@@ -979,12 +989,172 @@ DMG_TMP=""
 if [ "$MAKE_DMG" = "1" ]; then
   DMG_PATH="$(dirname "$APP_OUT")/TempestCollection-macos-arm64-${RELEASE_DATE}.dmg"
   DMG_STAGE="$STAGE_TMP/dmg_root"
+  DMG_RW="$STAGE_TMP/out-rw.dmg"
   DMG_TMP="$STAGE_TMP/out.dmg"
+  DMG_VOLNAME="Tempest Collection"
+  DMG_APP_NAME="$(basename "$APP_OUT")"
+  DMG_NO_FINDER="${DMG_NO_FINDER:-0}"
+  DMG_REQUIRE_FINDER="${DMG_REQUIRE_FINDER:-0}"
+
   mkdir -p "$DMG_STAGE"
-  ditto "$STAGE_APP" "$DMG_STAGE/$(basename "$APP_OUT")"
+  ditto "$STAGE_APP" "$DMG_STAGE/$DMG_APP_NAME"
   ln -s /Applications "$DMG_STAGE/Applications"
   cp "$STAGE_APP/Contents/Resources/README.txt" "$DMG_STAGE/README.txt"
-  hdiutil create -volname "Tempest Collection" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_TMP" >/dev/null
+
+  STAGE_KB="$(du -sk "$DMG_STAGE" | awk '{print $1}')"
+  DMG_MB=$(( (STAGE_KB / 1024) + 32 ))
+  rm -f "$DMG_RW" "$DMG_TMP"
+  hdiutil create -volname "$DMG_VOLNAME" -srcfolder "$DMG_STAGE" -ov -format UDRW -fs HFS+ -size "${DMG_MB}m" "$DMG_RW" >/dev/null
+
+  DMG_MNT_ROOT="$STAGE_TMP/dmg_mnt"
+  mkdir -p "$DMG_MNT_ROOT"
+  ATTACH_PLIST="$STAGE_TMP/dmg_attach.plist"
+  hdiutil attach -readwrite -noverify -noautoopen -mountroot "$DMG_MNT_ROOT" -plist "$DMG_RW" >"$ATTACH_PLIST"
+  ATTACH_PARSED="$(python3 - "$ATTACH_PLIST" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+dev = ""
+mnt = ""
+for ent in data.get("system-entities", []):
+    if ent.get("mount-point"):
+        dev = ent.get("dev-entry", "")
+        mnt = ent.get("mount-point", "")
+        break
+if not dev:
+    for ent in data.get("system-entities", []):
+        if ent.get("dev-entry"):
+            dev = ent["dev-entry"]
+            break
+print(dev)
+print(mnt)
+PY
+)"
+  DMG_ATTACH_DEV="$(sed -n '1p' <<< "$ATTACH_PARSED")"
+  DMG_MOUNT="$(sed -n '2p' <<< "$ATTACH_PARSED")"
+  if [ -z "$DMG_ATTACH_DEV" ] || [ -z "$DMG_MOUNT" ] || [ ! -d "$DMG_MOUNT" ]; then
+    echo "error: failed to attach temporary UDRW DMG for layout ($DMG_RW)" >&2
+    exit 1
+  fi
+
+  # Attach AppIcon.icns as the volume's custom icon (works in both GUI and headless/CI runs).
+  cp "$STAGE_APP/Contents/Resources/AppIcon.icns" "$DMG_MOUNT/.VolumeIcon.icns"
+  chflags hidden "$DMG_MOUNT/.VolumeIcon.icns" 2>/dev/null || true
+  if command -v SetFile >/dev/null 2>&1; then
+    SetFile -a C "$DMG_MOUNT"
+  else
+    python3 - "$DMG_MOUNT" <<'PY'
+import struct, subprocess, sys
+mnt = sys.argv[1]
+attr = "com.apple.FinderInfo"
+r = subprocess.run(["xattr", "-px", attr, mnt], capture_output=True, text=True)
+if r.returncode == 0:
+    raw = bytearray(bytes.fromhex("".join(r.stdout.split())))
+else:
+    raw = bytearray(32)
+if len(raw) < 32:
+    raw.extend(b"\x00" * (32 - len(raw)))
+flags = struct.unpack_from(">H", raw, 8)[0] | 0x0400  # kHasCustomIcon
+struct.pack_into(">H", raw, 8, flags)
+subprocess.run(["xattr", "-wx", attr, raw.hex(), mnt], check=True)
+PY
+  fi
+
+  # Best-effort Finder window geometry and icon placement (graceful fallback when headless).
+  FINDER_APPLIED=0
+  FINDER_SKIP_REASON=""
+  if [ "$DMG_NO_FINDER" = "1" ]; then
+    FINDER_SKIP_REASON="DMG_NO_FINDER=1"
+  elif [ "$(launchctl managername 2>/dev/null || true)" != "Aqua" ] || ! pgrep -x Finder >/dev/null 2>&1; then
+    FINDER_SKIP_REASON="no active Aqua Finder GUI session"
+  else
+    FINDER_ERR="$STAGE_TMP/dmg_finder.err"
+    if python3 - "$DMG_MOUNT" "$DMG_APP_NAME" "$FINDER_ERR" <<'PY'
+import subprocess, sys
+
+mount_path, app_name, err_path = sys.argv[1:4]
+script = r'''
+on run argv
+  set mountPath to item 1 of argv
+  set appName to item 2 of argv
+  set targetFolder to POSIX file mountPath as alias
+  tell application "Finder"
+    open targetFolder
+    set win to container window of targetFolder
+    set current view of win to icon view
+    set toolbar visible of win to false
+    set statusbar visible of win to false
+    try
+      set pathbar visible of win to false
+    end try
+    try
+      set sidebar width of win to 0
+    end try
+    set the bounds of win to {200, 120, 740, 480}
+    set opts to the icon view options of win
+    set arrangement of opts to not arranged
+    set icon size of opts to 104
+    set text size of opts to 13
+    set position of item appName of win to {155, 135}
+    set position of item "Applications" of win to {385, 135}
+    set position of item "README.txt" of win to {270, 275}
+    update targetFolder without registering applications
+    delay 1
+    close win
+  end tell
+end run
+'''
+try:
+    r = subprocess.run(
+        ["osascript", "-", mount_path, app_name],
+        input=script,
+        text=True,
+        capture_output=True,
+        timeout=20,
+    )
+except subprocess.TimeoutExpired:
+    with open(err_path, "w", encoding="utf-8") as f:
+        f.write("Finder AppleScript timed out after 20s (check Automation permission or set DMG_NO_FINDER=1)\n")
+    sys.exit(1)
+if r.returncode != 0:
+    with open(err_path, "w", encoding="utf-8") as f:
+        f.write(r.stderr or r.stdout or f"osascript exited {r.returncode}\n")
+    sys.exit(r.returncode)
+PY
+    then
+      FINDER_APPLIED=1
+      echo "OK: applied Finder DMG window layout ($DMG_VOLNAME)"
+    else
+      FINDER_SKIP_REASON="$(tr '\n' ' ' < "$FINDER_ERR" | sed 's/ *$//')"
+    fi
+  fi
+
+  if [ "$FINDER_APPLIED" != "1" ]; then
+    if [ "$DMG_REQUIRE_FINDER" = "1" ]; then
+      echo "error: Finder DMG layout required (DMG_REQUIRE_FINDER=1) but unavailable: ${FINDER_SKIP_REASON:-unknown error}" >&2
+      exit 1
+    fi
+    echo "warning: skipping Finder DMG layout (${FINDER_SKIP_REASON:-unknown error}); DMG will still include custom volume icon" >&2
+  fi
+
+  # Wait briefly for Finder/disk buffers to flush, then detach cleanly before converting to UDZO.
+  sync
+  DETACHED=0
+  for _ in 1 2 3 4 5; do
+    if hdiutil detach "$DMG_ATTACH_DEV" -quiet >/dev/null 2>&1; then
+      DETACHED=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$DETACHED" != "1" ]; then
+    hdiutil detach "$DMG_ATTACH_DEV" -force -quiet
+  fi
+  DMG_ATTACH_DEV=""
+
+  hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG_TMP" >/dev/null
+  rm -f "$DMG_RW"
+
   if [ "$CODESIGN_IDENTITY" != "-" ]; then
     echo "== Signing $DMG_TMP (identity: '$CODESIGN_IDENTITY')"
     codesign --force --sign "$CODESIGN_IDENTITY" --timestamp "$DMG_TMP"
