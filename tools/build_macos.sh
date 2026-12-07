@@ -14,11 +14,13 @@
 #   VITA3K_BUILD_DIR          Vita3K CMake build directory (default: $ROOT/build_vita3k)
 #   TXK_CORE_PATH             Path to built vita3k_libretro.dylib (default: $VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib)
 #   TXK_MOLTENVK_PATH         Path to pinned libMoltenVK.dylib (default: $VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib)
+#   TEMPEST_MACOS_CACHE       Shared cache dir for prebuilt dylibs across worktrees (default: $HOME/.cache/tempest-collection/macos)
 #   MACOSX_DEPLOYMENT_TARGET  macOS minimum deployment target (default: 13.3)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+MACOS_CACHE_DIR="${TEMPEST_MACOS_CACHE:-$HOME/.cache/tempest-collection/macos}"
 MAME_SRC_DIR="${MAME_SRC_DIR:-$ROOT/third_party/mame-libretro}"
 CORE_PATH="${T81_CORE_PATH:-$MAME_SRC_DIR/tempest_libretro.dylib}"
 VITA3K_SRC_DIR="${VITA3K_SRC_DIR:-$ROOT/third_party/vita3k-libretro}"
@@ -61,6 +63,23 @@ done
 if [ ! -d "$ROOT/third_party/SDL" ]; then
   echo "error: $ROOT/third_party/SDL missing; run: bash tools/get_third_party.sh sdl" >&2
   exit 1
+fi
+
+# Fall back to shared prebuilt core cache when explicit env overrides and local builds are absent.
+# Resolve Vita3K + MoltenVK as a paired unit so a local core is never mixed with a cached MoltenVK.
+if [ -z "${T81_CORE_PATH:-}" ] && [ ! -f "$CORE_PATH" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$MAME_SRC_DIR" ]; }; then
+  if [ -f "$MACOS_CACHE_DIR/tempest_libretro.dylib" ]; then
+    CORE_PATH="$MACOS_CACHE_DIR/tempest_libretro.dylib"
+    echo "== Using cached MAME Tempest core: $CORE_PATH"
+  fi
+fi
+if [ -z "${TXK_CORE_PATH:-}" ] && [ -z "${TXK_MOLTENVK_PATH:-}" ] && [ ! -f "$TXK_CORE" ] && [ ! -f "$TXK_MOLTENVK" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$VITA3K_SRC_DIR" ]; }; then
+  if [ -f "$MACOS_CACHE_DIR/vita3k_libretro.dylib" ] && [ -f "$MACOS_CACHE_DIR/libMoltenVK.dylib" ]; then
+    TXK_CORE="$MACOS_CACHE_DIR/vita3k_libretro.dylib"
+    TXK_MOLTENVK="$MACOS_CACHE_DIR/libMoltenVK.dylib"
+    echo "== Using cached Vita3K core: $TXK_CORE"
+    echo "== Using cached MoltenVK: $TXK_MOLTENVK"
+  fi
 fi
 
 if [ "$SKIP_CORES" = "0" ]; then
@@ -108,6 +127,7 @@ if [ -f "$BUILD_DIR/CMakeCache.txt" ] && [ "$RECONFIGURE" = "0" ]; then
   }
   for pair in \
     "CMAKE_OSX_DEPLOYMENT_TARGET:$DEPLOY_TARGET" \
+    "BUILD_TESTING:$BUILD_TESTING_FLAG" \
     "T81_CORE_PATH:$CORE_PATH" \
     "TXK_CORE_PATH:$TXK_CORE" \
     "TXK_MOLTENVK_PATH:$TXK_MOLTENVK"; do
@@ -137,8 +157,13 @@ if [ ! -f "$BUILD_DIR/build.ninja" ] || [ "$RECONFIGURE" = "1" ]; then
     ${CCACHE_ARGS[@]+"${CCACHE_ARGS[@]}"}
 fi
 
-echo "== Building tempest, t2k, t3k, t81, t81_runtime, txk, txk_runtime"
-cmake --build "$BUILD_DIR" --target tempest t2k t3k t81 t81_runtime txk txk_runtime
+if [ "$BUILD_TESTING_FLAG" = "ON" ]; then
+  echo "== Building macOS arm64 executables and CTest targets"
+  cmake --build "$BUILD_DIR"
+else
+  echo "== Building tempest, t2k, t3k, t81, t81_runtime, txk, txk_runtime (--no-tests)"
+  cmake --build "$BUILD_DIR" --target tempest t2k t3k t81 t81_runtime txk txk_runtime
+fi
 
 for bin in tempest t2k t3k t81 txk; do
   EXE="$BUILD_DIR/$bin"

@@ -1,4 +1,4 @@
-// macos_dock_identity_test.cpp - unit tests for ADR 0005 macOS Accessory Dock identity helpers.
+// macos_dock_identity_test.cpp - unit tests for ADR 0006 macOS Accessory Dock identity helpers.
 #include <SDL3/SDL.h>
 
 #include <cstdio>

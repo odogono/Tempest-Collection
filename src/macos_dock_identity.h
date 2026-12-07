@@ -1,4 +1,4 @@
-// macos_dock_identity.h - unified macOS Dock & Cmd+Tab identity for launcher-spawned games (ADR 0005).
+// macos_dock_identity.h - unified macOS Dock & Cmd+Tab identity for launcher-spawned games (ADR 0006).
 //
 // On macOS, spawned sibling executables (t81, t2k, t3k, txk) run under NSApplicationActivationPolicyAccessory
 // when started with --from-launcher so Tempest Collection presents a single Dock / Cmd+Tab identity while

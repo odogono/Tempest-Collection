@@ -389,4 +389,69 @@ assert_contains "$(cat "$DMG_REJ_APP/Contents/Info.plist")" "SENTINEL_PREV_APP" 
 assert_contains "$(cat "$DMG_REJ_ZIP")" "SENTINEL_PREV_ZIP" "previous .zip preserved when DMG notarization fails"
 assert_contains "$(cat "$DMG_REJ_DMG")" "SENTINEL_PREV_DMG" "previous .dmg preserved when DMG notarization fails"
 
+# ---------------------------------------------------------------------------
+# 8. TEMPEST_MACOS_CACHE auto-discovers prebuilt dylibs across worktrees
+# ---------------------------------------------------------------------------
+echo "== Test 8: TEMPEST_MACOS_CACHE auto-discovery"
+CACHE_BUILD="$TMP_ROOT/cache_build"
+CACHE_DIR="$TMP_ROOT/macos_cache"
+mkdir -p "$CACHE_BUILD" "$CACHE_DIR"
+for bin in tempest t2k t3k t81 txk; do
+  cp "$STUB_BUILD/$bin" "$CACHE_BUILD/$bin"
+done
+for lib in tempest_libretro.dylib vita3k_libretro.dylib libMoltenVK.dylib libsndfile.1.dylib; do
+  cp "$STUB_BUILD/$lib" "$CACHE_DIR/$lib"
+done
+CACHE_APP="$TMP_ROOT/cached.app"
+out="$(env -u T81_CORE_PATH -u TXK_CORE_PATH -u TXK_MOLTENVK_PATH -u LIBSNDFILE_PATH \
+  BUILD_DIR="$CACHE_BUILD" \
+  MAME_SRC_DIR="$TMP_ROOT/nonexistent_mame" \
+  VITA3K_SRC_DIR="$TMP_ROOT/nonexistent_vita3k" \
+  VITA3K_BUILD_DIR="$TMP_ROOT/nonexistent_vita3k_build" \
+  LIBSNDFILE_BUILD_DIR="$TMP_ROOT/nonexistent_libsndfile" \
+  TEMPEST_MACOS_CACHE="$CACHE_DIR" \
+  bash "$PKG" --skip-build --out="$CACHE_APP" 2>&1)"
+assert_contains "$out" "Using cached MAME Tempest core:" "MAME core discovered from TEMPEST_MACOS_CACHE"
+assert_contains "$out" "Using cached Vita3K core:" "Vita3K core discovered from TEMPEST_MACOS_CACHE"
+assert_contains "$out" "Using cached MoltenVK:" "MoltenVK discovered from TEMPEST_MACOS_CACHE"
+assert_contains "$out" "Using cached libsndfile:" "libsndfile discovered from TEMPEST_MACOS_CACHE"
+for lib in tempest_libretro.dylib vita3k_libretro.dylib libMoltenVK.dylib libsndfile.1.dylib; do
+  [ -f "$CACHE_APP/Contents/Frameworks/$lib" ] || fail "expected cached $lib bundled in Contents/Frameworks/"
+done
+
+# Verify local build outputs beat TEMPEST_MACOS_CACHE.
+LOCAL_MAME="$TMP_ROOT/local_mame"
+LOCAL_SNDFILE="$TMP_ROOT/local_libsndfile"
+mkdir -p "$LOCAL_MAME" "$LOCAL_SNDFILE"
+cp "$STUB_BUILD/tempest_libretro.dylib" "$LOCAL_MAME/tempest_libretro.dylib"
+cp "$STUB_BUILD/libsndfile.1.dylib" "$LOCAL_SNDFILE/libsndfile.1.dylib"
+LOCAL_PREF_APP="$TMP_ROOT/local_pref.app"
+out="$(env -u T81_CORE_PATH -u TXK_CORE_PATH -u TXK_MOLTENVK_PATH -u LIBSNDFILE_PATH \
+  BUILD_DIR="$CACHE_BUILD" \
+  MAME_SRC_DIR="$LOCAL_MAME" \
+  VITA3K_SRC_DIR="$TMP_ROOT/nonexistent_vita3k" \
+  VITA3K_BUILD_DIR="$TMP_ROOT/nonexistent_vita3k_build" \
+  LIBSNDFILE_BUILD_DIR="$LOCAL_SNDFILE" \
+  TEMPEST_MACOS_CACHE="$CACHE_DIR" \
+  bash "$PKG" --skip-build --out="$LOCAL_PREF_APP" 2>&1)"
+assert_not_contains "$out" "Using cached MAME Tempest core:" "local MAME core beats TEMPEST_MACOS_CACHE"
+assert_not_contains "$out" "Using cached libsndfile:" "local libsndfile beats TEMPEST_MACOS_CACHE"
+assert_contains "$out" "Using cached Vita3K core:" "Vita3K pair still falls back to TEMPEST_MACOS_CACHE"
+
+# ---------------------------------------------------------------------------
+# 9. --out accepts space-separated and relative paths
+# ---------------------------------------------------------------------------
+echo "== Test 9: --out space-separated and relative path handling"
+REL_WORK="$TMP_ROOT/rel_work"
+mkdir -p "$REL_WORK"
+(
+  cd "$REL_WORK"
+  env "${COMMON_ENV[@]}" bash "$PKG" --skip-build --out "sub/RelTest.app" >/dev/null
+)
+[ -f "$REL_WORK/sub/RelTest.app/Contents/Info.plist" ] || fail "expected relative --out sub/RelTest.app to be packaged"
+if out="$(env "${COMMON_ENV[@]}" bash "$PKG" --skip-build --out 2>&1)"; then
+  fail "expected bare --out without value to fail"
+fi
+assert_contains "$out" "--out requires a destination path" "bare --out error message"
+
 echo "PASS: all macOS packaging signing and notarization tests passed"

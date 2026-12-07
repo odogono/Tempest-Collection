@@ -207,6 +207,11 @@ if(BUILD_TESTING)
     add_test(NAME macos_package_signing COMMAND bash "${CMAKE_SOURCE_DIR}/tests/test_package_macos_signing.sh")
   endif()
 
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME repo_hygiene COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/check_repo_hygiene.py")
+  endif()
+
   add_executable(menu_input_test tests/menu_input_test.cpp src/menu.cpp src/controls.cpp src/pixfont.cpp
                  src/settings.cpp src/atomic_file.cpp)
   target_include_directories(menu_input_test PRIVATE src)

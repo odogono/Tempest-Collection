@@ -16,7 +16,9 @@
 #   VITA3K_BUILD_DIR          Vita3K CMake build directory (default: $ROOT/build_vita3k)
 #   TXK_CORE_PATH             Path to vita3k_libretro.dylib (default: $VITA3K_BUILD_DIR/lib/Release or $BUILD_DIR)
 #   TXK_MOLTENVK_PATH         Path to pinned libMoltenVK.dylib (default: $VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS or $BUILD_DIR)
-#   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: $ROOT/build_libsndfile/libsndfile.1.dylib, else Homebrew)
+#   LIBSNDFILE_BUILD_DIR      Self-contained libsndfile build directory (default: $ROOT/build_libsndfile)
+#   LIBSNDFILE_PATH           Explicit path to libsndfile dylib (default: $LIBSNDFILE_BUILD_DIR/libsndfile.1.dylib, $TEMPEST_MACOS_CACHE, else Homebrew)
+#   TEMPEST_MACOS_CACHE       Shared cache dir for prebuilt dylibs across worktrees (default: $HOME/.cache/tempest-collection/macos)
 #   CODESIGN_IDENTITY         codesign signing identity (default: "-" for ad-hoc signing; non-"-" enables Hardened Runtime + --timestamp and signs .dmg)
 #   NOTARY_KEYCHAIN_PROFILE   notarytool keychain profile name for --notarize (takes precedence over ASC API key vars)
 #   NOTARY_KEYCHAIN           Optional keychain path passed via --keychain alongside NOTARY_KEYCHAIN_PROFILE
@@ -32,9 +34,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+MACOS_CACHE_DIR="${TEMPEST_MACOS_CACHE:-$HOME/.cache/tempest-collection/macos}"
 MAME_SRC_DIR="${MAME_SRC_DIR:-$ROOT/third_party/mame-libretro}"
 VITA3K_SRC_DIR="${VITA3K_SRC_DIR:-$ROOT/third_party/vita3k-libretro}"
 VITA3K_BUILD_DIR="${VITA3K_BUILD_DIR:-$ROOT/build_vita3k}"
+LIBSNDFILE_BUILD_DIR="${LIBSNDFILE_BUILD_DIR:-$ROOT/build_libsndfile}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.3}"
 APP_BUNDLE_ID="${APP_BUNDLE_ID:-io.github.odogono.TempestCollection}"
@@ -82,7 +86,9 @@ ALLOW_MISSING_VITA3K=0
 STRICT_MINOS=0
 HARDENED_RUNTIME=0
 NOTARIZE=0
-for arg in "$@"; do
+while [ "$#" -gt 0 ]; do
+  arg="$1"
+  shift
   case "$arg" in
     --skip-build) SKIP_BUILD=1 ;;
     --zip|--release) MAKE_ZIP=1; STRICT_MINOS=1 ;;
@@ -94,9 +100,17 @@ for arg in "$@"; do
     --hardened-runtime) HARDENED_RUNTIME=1 ;;
     --notarize) NOTARIZE=1; STRICT_MINOS=1 ;;
     --out=*) APP_OUT="${arg#--out=}" ;;
+    --out)
+      if [ "$#" -eq 0 ]; then
+        echo "error: --out requires a destination path" >&2
+        exit 1
+      fi
+      APP_OUT="$1"
+      shift
+      ;;
     *)
       echo "error: unknown option: $arg" >&2
-      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--notarize] [--out=PATH]" >&2
+      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--notarize] [--out PATH|--out=PATH]" >&2
       exit 1
       ;;
   esac
@@ -141,12 +155,16 @@ if [ "$NOTARIZE" = "1" ]; then
   fi
 fi
 
-# Validate --out before touching anything on disk.
+# Validate and normalize --out before touching anything on disk.
 APP_OUT="${APP_OUT%/}"
 if [ -z "$APP_OUT" ] || [ "$APP_OUT" = "/" ] || [ "$APP_OUT" = "." ] || [ "$APP_OUT" = ".." ]; then
   echo "error: invalid --out destination: '$APP_OUT'" >&2
   exit 1
 fi
+case "$APP_OUT" in
+  /*) ;;
+  *) APP_OUT="$PWD/$APP_OUT" ;;
+esac
 case "$APP_OUT" in
   *.app) ;;
   *)
@@ -177,6 +195,7 @@ if [ "$SKIP_BUILD" = "0" ]; then
     BUILD_FLAGS+=(--allow-missing-vita3k)
   fi
   BUILD_DIR="$BUILD_DIR" \
+    TEMPEST_MACOS_CACHE="$MACOS_CACHE_DIR" \
     MAME_SRC_DIR="$MAME_SRC_DIR" \
     VITA3K_SRC_DIR="$VITA3K_SRC_DIR" \
     VITA3K_BUILD_DIR="$VITA3K_BUILD_DIR" \
@@ -184,13 +203,16 @@ if [ "$SKIP_BUILD" = "0" ]; then
     bash "$ROOT/tools/build_macos.sh" ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
 fi
 
-# Locate tempest_libretro.dylib (honoring T81_CORE_PATH and MAME_SRC_DIR before BUILD_DIR fallback).
+# Locate tempest_libretro.dylib (honoring T81_CORE_PATH and MAME_SRC_DIR before BUILD_DIR and cache fallback).
 MAME_CORE="${T81_CORE_PATH:-}"
 if [ -z "$MAME_CORE" ]; then
   if [ -f "$MAME_SRC_DIR/tempest_libretro.dylib" ]; then
     MAME_CORE="$MAME_SRC_DIR/tempest_libretro.dylib"
   elif [ -f "$BUILD_DIR/tempest_libretro.dylib" ]; then
     MAME_CORE="$BUILD_DIR/tempest_libretro.dylib"
+  elif [ -f "$MACOS_CACHE_DIR/tempest_libretro.dylib" ]; then
+    MAME_CORE="$MACOS_CACHE_DIR/tempest_libretro.dylib"
+    echo "== Using cached MAME Tempest core: $MAME_CORE"
   fi
 fi
 if [ -z "$MAME_CORE" ] || [ ! -f "$MAME_CORE" ]; then
@@ -203,21 +225,37 @@ if [ -z "$MAME_CORE" ] || [ ! -f "$MAME_CORE" ]; then
   fi
 fi
 
-# Locate vita3k_libretro.dylib and pinned libMoltenVK.dylib (honoring explicit paths and VITA3K_BUILD_DIR before BUILD_DIR fallback).
+# Locate vita3k_libretro.dylib and pinned libMoltenVK.dylib as a paired unit from the same source
+# (unless explicit TXK_CORE_PATH / TXK_MOLTENVK_PATH overrides are provided).
 VITA3K_CORE="${TXK_CORE_PATH:-}"
-if [ -z "$VITA3K_CORE" ]; then
-  if [ -f "$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib" ]; then
-    VITA3K_CORE="$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib"
-  elif [ -f "$BUILD_DIR/vita3k_libretro.dylib" ]; then
-    VITA3K_CORE="$BUILD_DIR/vita3k_libretro.dylib"
-  fi
-fi
 MOLTENVK_LIB="${TXK_MOLTENVK_PATH:-}"
-if [ -z "$MOLTENVK_LIB" ]; then
-  if [ -f "$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib" ]; then
+if [ -z "$VITA3K_CORE" ] && [ -z "$MOLTENVK_LIB" ]; then
+  if [ -f "$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib" ] && [ -f "$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib" ]; then
+    VITA3K_CORE="$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib"
     MOLTENVK_LIB="$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib"
-  elif [ -f "$BUILD_DIR/libMoltenVK.dylib" ]; then
+  elif [ -f "$BUILD_DIR/vita3k_libretro.dylib" ] && [ -f "$BUILD_DIR/libMoltenVK.dylib" ]; then
+    VITA3K_CORE="$BUILD_DIR/vita3k_libretro.dylib"
     MOLTENVK_LIB="$BUILD_DIR/libMoltenVK.dylib"
+  elif [ -f "$MACOS_CACHE_DIR/vita3k_libretro.dylib" ] && [ -f "$MACOS_CACHE_DIR/libMoltenVK.dylib" ]; then
+    VITA3K_CORE="$MACOS_CACHE_DIR/vita3k_libretro.dylib"
+    MOLTENVK_LIB="$MACOS_CACHE_DIR/libMoltenVK.dylib"
+    echo "== Using cached Vita3K core: $VITA3K_CORE"
+    echo "== Using cached MoltenVK: $MOLTENVK_LIB"
+  fi
+else
+  if [ -z "$VITA3K_CORE" ]; then
+    if [ -f "$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib" ]; then
+      VITA3K_CORE="$VITA3K_BUILD_DIR/lib/Release/vita3k_libretro.dylib"
+    elif [ -f "$BUILD_DIR/vita3k_libretro.dylib" ]; then
+      VITA3K_CORE="$BUILD_DIR/vita3k_libretro.dylib"
+    fi
+  fi
+  if [ -z "$MOLTENVK_LIB" ]; then
+    if [ -f "$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib" ]; then
+      MOLTENVK_LIB="$VITA3K_BUILD_DIR/external/MoltenVK/dylib/macOS/libMoltenVK.dylib"
+    elif [ -f "$BUILD_DIR/libMoltenVK.dylib" ]; then
+      MOLTENVK_LIB="$BUILD_DIR/libMoltenVK.dylib"
+    fi
   fi
 fi
 BUNDLE_TXK=1
@@ -244,12 +282,15 @@ for bin in "${REQUIRED_BINS[@]}"; do
   fi
 done
 
-# Locate libsndfile dylib (unless --no-libsndfile): prefer self-contained build_libsndfile/libsndfile.1.dylib over Homebrew.
+# Locate libsndfile dylib (unless --no-libsndfile): prefer self-contained LIBSNDFILE_BUILD_DIR or shared cache over Homebrew.
 SNDFILE_SRC="${LIBSNDFILE_PATH:-}"
 SNDFILE_FROM_HOMEBREW=0
 if [ "$NO_LIBSNDFILE" = "0" ] && [ -z "$SNDFILE_SRC" ]; then
-  if [ -f "$ROOT/build_libsndfile/libsndfile.1.dylib" ]; then
-    SNDFILE_SRC="$ROOT/build_libsndfile/libsndfile.1.dylib"
+  if [ -f "$LIBSNDFILE_BUILD_DIR/libsndfile.1.dylib" ]; then
+    SNDFILE_SRC="$LIBSNDFILE_BUILD_DIR/libsndfile.1.dylib"
+  elif [ -f "$MACOS_CACHE_DIR/libsndfile.1.dylib" ]; then
+    SNDFILE_SRC="$MACOS_CACHE_DIR/libsndfile.1.dylib"
+    echo "== Using cached libsndfile: $SNDFILE_SRC"
   else
     for cand in \
       /opt/homebrew/opt/libsndfile/lib/libsndfile.1.dylib \
