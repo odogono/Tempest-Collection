@@ -282,7 +282,20 @@ OUT_PARENT="$(dirname "$APP_OUT")"
 mkdir -p "$OUT_PARENT"
 STAGE_TMP="$(mktemp -d "$OUT_PARENT/.tempest_stage.XXXXXX")"
 DMG_ATTACH_DEV=""
+DMG_ATTACH_PLIST=""
 cleanup_stage() {
+  if [ -z "${DMG_ATTACH_DEV:-}" ] && [ -n "${DMG_ATTACH_PLIST:-}" ] && [ -s "$DMG_ATTACH_PLIST" ]; then
+    DMG_ATTACH_DEV="$(python3 - "$DMG_ATTACH_PLIST" <<'PY' 2>/dev/null || true
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+for ent in data.get("system-entities", []):
+    if ent.get("dev-entry"):
+        print(ent["dev-entry"])
+        break
+PY
+)"
+  fi
   if [ -n "${DMG_ATTACH_DEV:-}" ]; then
     hdiutil detach "$DMG_ATTACH_DEV" -quiet >/dev/null 2>&1 || hdiutil detach "$DMG_ATTACH_DEV" -force -quiet >/dev/null 2>&1 || true
     DMG_ATTACH_DEV=""
@@ -1006,10 +1019,9 @@ if [ "$MAKE_DMG" = "1" ]; then
   rm -f "$DMG_RW" "$DMG_TMP"
   hdiutil create -volname "$DMG_VOLNAME" -srcfolder "$DMG_STAGE" -ov -format UDRW -fs HFS+ -size "${DMG_MB}m" "$DMG_RW" >/dev/null
 
-  DMG_MNT_ROOT="$STAGE_TMP/dmg_mnt"
-  mkdir -p "$DMG_MNT_ROOT"
   ATTACH_PLIST="$STAGE_TMP/dmg_attach.plist"
-  hdiutil attach -readwrite -noverify -noautoopen -mountroot "$DMG_MNT_ROOT" -plist "$DMG_RW" >"$ATTACH_PLIST"
+  DMG_ATTACH_PLIST="$ATTACH_PLIST"
+  hdiutil attach -readwrite -noverify -noautoopen -plist "$DMG_RW" >"$ATTACH_PLIST"
   ATTACH_PARSED="$(python3 - "$ATTACH_PLIST" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as f:
@@ -1036,6 +1048,7 @@ PY
     echo "error: failed to attach temporary UDRW DMG for layout ($DMG_RW)" >&2
     exit 1
   fi
+  DMG_DISK_NAME="$(basename "$DMG_MOUNT")"
 
   # Attach AppIcon.icns as the volume's custom icon (works in both GUI and headless/CI runs).
   cp "$STAGE_APP/Contents/Resources/AppIcon.icns" "$DMG_MOUNT/.VolumeIcon.icns"
@@ -1069,44 +1082,46 @@ PY
     FINDER_SKIP_REASON="no active Aqua Finder GUI session"
   else
     FINDER_ERR="$STAGE_TMP/dmg_finder.err"
-    if python3 - "$DMG_MOUNT" "$DMG_APP_NAME" "$FINDER_ERR" <<'PY'
+    rm -f "$FINDER_ERR"
+    if python3 - "$DMG_DISK_NAME" "$DMG_APP_NAME" "$FINDER_ERR" <<'PY'
 import subprocess, sys
 
-mount_path, app_name, err_path = sys.argv[1:4]
+disk_name, app_name, err_path = sys.argv[1:4]
 script = r'''
 on run argv
-  set mountPath to item 1 of argv
+  set diskName to item 1 of argv
   set appName to item 2 of argv
-  set targetFolder to POSIX file mountPath as alias
   tell application "Finder"
-    open targetFolder
-    set win to container window of targetFolder
-    set current view of win to icon view
-    set toolbar visible of win to false
-    set statusbar visible of win to false
-    try
-      set pathbar visible of win to false
-    end try
-    try
-      set sidebar width of win to 0
-    end try
-    set the bounds of win to {200, 120, 740, 480}
-    set opts to the icon view options of win
-    set arrangement of opts to not arranged
-    set icon size of opts to 104
-    set text size of opts to 13
-    set position of item appName of win to {155, 135}
-    set position of item "Applications" of win to {385, 135}
-    set position of item "README.txt" of win to {270, 275}
-    update targetFolder without registering applications
-    delay 1
-    close win
+    tell disk diskName
+      open
+      set win to container window
+      set current view of win to icon view
+      set toolbar visible of win to false
+      set statusbar visible of win to false
+      try
+        set pathbar visible of win to false
+      end try
+      try
+        set sidebar width of win to 0
+      end try
+      set the bounds of win to {200, 120, 740, 480}
+      set opts to the icon view options of win
+      set arrangement of opts to not arranged
+      set icon size of opts to 104
+      set text size of opts to 13
+      set position of item appName of win to {155, 135}
+      set position of item "Applications" of win to {385, 135}
+      set position of item "README.txt" of win to {270, 275}
+      update without registering applications
+      delay 1
+      close
+    end tell
   end tell
 end run
 '''
 try:
     r = subprocess.run(
-        ["osascript", "-", mount_path, app_name],
+        ["osascript", "-", disk_name, app_name],
         input=script,
         text=True,
         capture_output=True,
@@ -1115,6 +1130,10 @@ try:
 except subprocess.TimeoutExpired:
     with open(err_path, "w", encoding="utf-8") as f:
         f.write("Finder AppleScript timed out after 20s (check Automation permission or set DMG_NO_FINDER=1)\n")
+    sys.exit(1)
+except Exception as e:
+    with open(err_path, "w", encoding="utf-8") as f:
+        f.write(f"Finder AppleScript invocation error: {e}\n")
     sys.exit(1)
 if r.returncode != 0:
     with open(err_path, "w", encoding="utf-8") as f:
@@ -1125,7 +1144,11 @@ PY
       FINDER_APPLIED=1
       echo "OK: applied Finder DMG window layout ($DMG_VOLNAME)"
     else
-      FINDER_SKIP_REASON="$(tr '\n' ' ' < "$FINDER_ERR" | sed 's/ *$//')"
+      if [ -s "$FINDER_ERR" ]; then
+        FINDER_SKIP_REASON="$(tr '\n' ' ' < "$FINDER_ERR" | sed 's/ *$//')"
+      else
+        FINDER_SKIP_REASON="Finder AppleScript helper failed"
+      fi
     fi
   fi
 
@@ -1151,6 +1174,7 @@ PY
     hdiutil detach "$DMG_ATTACH_DEV" -force -quiet
   fi
   DMG_ATTACH_DEV=""
+  DMG_ATTACH_PLIST=""
 
   hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -ov -o "$DMG_TMP" >/dev/null
   rm -f "$DMG_RW"

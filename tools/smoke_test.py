@@ -119,24 +119,27 @@ def run(name, args, pictures, expect=(), timeout=900, min_lit=0.03):
 
 
 def find_t2k_rom(root):
-    """Discover a local Tempest 2000 Jaguar ROM (.jag/.j64) in root, game/, or roms/t2k/."""
+    """Discover a local Tempest 2000 Jaguar ROM (.jag/.j64/.rom) in root, game/, or roms/t2k/."""
     exact = os.path.join(root, 'Tempest 2000 (1994).jag')
     search_dirs = [root, os.path.join(root, 'game'), os.path.join(root, 'roms', 't2k')]
     if os.path.isfile(exact):
         return exact, search_dirs
+    ext_rank = {'.jag': 0, '.j64': 1, '.rom': 2}
     for d in search_dirs:
         if not os.path.isdir(d):
             continue
         cands = []
         for fn in sorted(os.listdir(d)):
             low = fn.lower()
+            if low.startswith('._'):  # skip macOS AppleDouble metadata files (matches src/main.cpp FindRom)
+                continue
             if 'tempest' not in low:
                 continue
-            if low.endswith('.jag') or low.endswith('.j64'):
+            _, ext = os.path.splitext(low)
+            if ext in ext_rank:
                 full = os.path.join(d, fn)
                 if os.path.isfile(full):
-                    # Prefer .jag over .j64 within the same directory.
-                    cands.append((0 if low.endswith('.jag') else 1, low, full))
+                    cands.append((ext_rank[ext], low, full))
         if cands:
             cands.sort()
             return cands[0][2], search_dirs
@@ -235,20 +238,29 @@ def check_dist_macos(app_path):
         ok, notes = False, ['missing Contents/Resources/README.txt']
     checks.append(('dist README', ok, ', '.join(notes) or 'ok', []))
 
-    # 3. licences/
+    # 3. licences/ (derived from components actually present in the bundle)
     lic_dir = os.path.join(res_dir, 'licences')
+    fw_dir = os.path.join(contents, 'Frameworks')
     expected_licences = [
         'SOURCE.txt',
         'SDL 3 - LICENSE.txt',
         'Virtual Jaguar (libretro) - LICENSE.txt',
         'Tempest 3000 native attribution.txt',
-        'MAME (libretro) - COPYING.txt',
-        os.path.join('mame-legal', 'GPL-2.0'),
-        'Vita3K (libretro) - COPYING.txt',
-        'MoltenVK - LICENSE.txt',
-        'libsndfile - COPYING.txt',
-        'Xiph codecs (libogg, libvorbis, FLAC, Opus) - LICENSE.txt',
     ]
+    if os.path.isfile(os.path.join(fw_dir, 'libsndfile.1.dylib')):
+        expected_licences.extend([
+            'libsndfile - COPYING.txt',
+            'Xiph codecs (libogg, libvorbis, FLAC, Opus) - LICENSE.txt',
+        ])
+    if os.path.isfile(os.path.join(fw_dir, 'tempest_libretro.dylib')):
+        expected_licences.extend([
+            'MAME (libretro) - COPYING.txt',
+            os.path.join('mame-legal', 'GPL-2.0'),
+        ])
+    if os.path.isfile(os.path.join(fw_dir, 'vita3k_libretro.dylib')):
+        expected_licences.append('Vita3K (libretro) - COPYING.txt')
+    if os.path.isfile(os.path.join(fw_dir, 'libMoltenVK.dylib')):
+        expected_licences.append('MoltenVK - LICENSE.txt')
     if not os.path.isdir(lic_dir):
         checks.append(('dist licences', False, 'missing Contents/Resources/licences/', []))
     else:
@@ -279,7 +291,10 @@ def check_dist_macos(app_path):
 
     # 5. Bundled txk --check-runtime from cwd=/ (proves dylibs load from inside the .app)
     txk_bin = os.path.join(macos_dir, 'txk')
-    if not os.path.isfile(txk_bin) or not os.access(txk_bin, os.X_OK):
+    has_vita3k = os.path.isfile(os.path.join(fw_dir, 'vita3k_libretro.dylib'))
+    if not os.path.isfile(txk_bin) and not has_vita3k:
+        checks.append(('dist txk runtime', True, 'skipped (txk not bundled)', []))
+    elif not os.path.isfile(txk_bin) or not os.access(txk_bin, os.X_OK):
         checks.append(('dist txk runtime', False, 'missing Contents/MacOS/txk', []))
     else:
         try:
@@ -312,11 +327,13 @@ def main():
         want = {x.strip() for x in a.only.split(',') if x.strip()}
     if a.no_windows:
         want.discard('menus')
+    if not want and not a.dist:
+        ap.error('--only "" selects no checks unless --dist is also passed')
     o = lambda n: fwd(os.path.join(OUT, n))
     ud = lambda n: '--userdata=' + o('ud_' + n)
     exe = lambda name: os.path.join(B, name + ('.exe' if os.name == 'nt' else ''))
     jag, jag_dirs = find_t2k_rom(ROOT)
-    jag_missing_msg = 'no T2K ROM (*.jag/*.j64) found in ' + ', '.join(os.path.relpath(d, ROOT) for d in jag_dirs)
+    jag_missing_msg = 'no T2K ROM (*.jag/*.j64/*.rom) found in ' + ', '.join(os.path.relpath(d, ROOT) for d in jag_dirs)
 
     headless = []
     results = []
