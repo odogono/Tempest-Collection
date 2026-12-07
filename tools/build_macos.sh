@@ -127,6 +127,7 @@ if [ -f "$BUILD_DIR/CMakeCache.txt" ] && [ "$RECONFIGURE" = "0" ]; then
   }
   for pair in \
     "CMAKE_OSX_DEPLOYMENT_TARGET:$DEPLOY_TARGET" \
+    "BUILD_TESTING:$BUILD_TESTING_FLAG" \
     "T81_CORE_PATH:$CORE_PATH" \
     "TXK_CORE_PATH:$TXK_CORE" \
     "TXK_MOLTENVK_PATH:$TXK_MOLTENVK"; do
@@ -156,8 +157,13 @@ if [ ! -f "$BUILD_DIR/build.ninja" ] || [ "$RECONFIGURE" = "1" ]; then
     ${CCACHE_ARGS[@]+"${CCACHE_ARGS[@]}"}
 fi
 
-echo "== Building tempest, t2k, t3k, t81, t81_runtime, txk, txk_runtime"
-cmake --build "$BUILD_DIR" --target tempest t2k t3k t81 t81_runtime txk txk_runtime
+if [ "$BUILD_TESTING_FLAG" = "ON" ]; then
+  echo "== Building macOS arm64 executables and CTest targets"
+  cmake --build "$BUILD_DIR"
+else
+  echo "== Building tempest, t2k, t3k, t81, t81_runtime, txk, txk_runtime (--no-tests)"
+  cmake --build "$BUILD_DIR" --target tempest t2k t3k t81 t81_runtime txk txk_runtime
+fi
 
 for bin in tempest t2k t3k t81 txk; do
   EXE="$BUILD_DIR/$bin"

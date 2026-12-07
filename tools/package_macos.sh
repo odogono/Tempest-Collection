@@ -84,7 +84,9 @@ ALLOW_MISSING_VITA3K=0
 STRICT_MINOS=0
 HARDENED_RUNTIME=0
 NOTARIZE=0
-for arg in "$@"; do
+while [ "$#" -gt 0 ]; do
+  arg="$1"
+  shift
   case "$arg" in
     --skip-build) SKIP_BUILD=1 ;;
     --zip|--release) MAKE_ZIP=1; STRICT_MINOS=1 ;;
@@ -96,9 +98,17 @@ for arg in "$@"; do
     --hardened-runtime) HARDENED_RUNTIME=1 ;;
     --notarize) NOTARIZE=1; STRICT_MINOS=1 ;;
     --out=*) APP_OUT="${arg#--out=}" ;;
+    --out)
+      if [ "$#" -eq 0 ]; then
+        echo "error: --out requires a destination path" >&2
+        exit 1
+      fi
+      APP_OUT="$1"
+      shift
+      ;;
     *)
       echo "error: unknown option: $arg" >&2
-      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--notarize] [--out=PATH]" >&2
+      echo "Usage: bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--no-libsndfile] [--allow-missing-mame] [--allow-missing-vita3k] [--strict-minos] [--hardened-runtime] [--notarize] [--out PATH|--out=PATH]" >&2
       exit 1
       ;;
   esac
@@ -143,12 +153,16 @@ if [ "$NOTARIZE" = "1" ]; then
   fi
 fi
 
-# Validate --out before touching anything on disk.
+# Validate and normalize --out before touching anything on disk.
 APP_OUT="${APP_OUT%/}"
 if [ -z "$APP_OUT" ] || [ "$APP_OUT" = "/" ] || [ "$APP_OUT" = "." ] || [ "$APP_OUT" = ".." ]; then
   echo "error: invalid --out destination: '$APP_OUT'" >&2
   exit 1
 fi
+case "$APP_OUT" in
+  /*) ;;
+  *) APP_OUT="$PWD/$APP_OUT" ;;
+esac
 case "$APP_OUT" in
   *.app) ;;
   *)

@@ -18,13 +18,13 @@ python3 tools/check_repo_hygiene.py
 
 ## Full macOS build and `.app` / `.dmg` packaging
 
-- **Build app binaries + cores:** `bash tools/build_macos.sh [--skip-cores] [--allow-missing-mame] [--allow-missing-vita3k] [--reconfigure] [--no-tests]`
-  - Note: `tools/build_macos.sh` builds only the 5 app targets (`tempest`, `t2k`, `t3k`, `t81`, `txk`). Run `cmake --build build -j` afterward before `ctest` if you need test executables built.
+- **Build app binaries, tests, and cores:** `bash tools/build_macos.sh [--skip-cores] [--allow-missing-mame] [--allow-missing-vita3k] [--reconfigure] [--no-tests]`
+  - Builds CTest targets by default (omit with `--no-tests`).
 - **Package `.app` / `.zip` / `.dmg`:**
   ```sh
-  bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--out=/abs/path/TempestCollection.app]
+  bash tools/package_macos.sh [--skip-build] [--zip|--release] [--dmg] [--out PATH]
   ```
-  - Pass `--out=/abs/path/TempestCollection.app` with `=` and an absolute `.app` path.
+  - Accepts both `--out PATH` and `--out=PATH` (relative paths resolve against `$PWD`).
   - Inside the packaged `.app`, the launcher binary is `Contents/MacOS/TempestCollection` (renamed from `build/tempest`), while game binaries keep `t2k`, `t3k`, `t81`, `txk`.
 - **Regenerate macOS app icon (`res/icon_macos_1024.png`):** Pillow is not in macOS system Python; run via `uv`:
   ```sh

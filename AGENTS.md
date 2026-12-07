@@ -27,6 +27,7 @@ Follow the upstream `<Area>: <plain-English summary>` style (not Conventional Co
 - **Building, testing, packaging, or reusing prebuilt cores on macOS:** read [`docs/agents/macos-build.md`](docs/agents/macos-build.md).
 - **Syncing upstream commits into `main` and `macos`:** read [`docs/agents/upstream-sync.md`](docs/agents/upstream-sync.md).
 - **Locating game entrypoints, macOS platform modules, or game-file discovery owners:** read [`docs/agents/codebase-map.md`](docs/agents/codebase-map.md).
+- **Editing macOS SDL3 window/dialog/path/lifecycle code or launcher game-file discovery:** read [`docs/agents/macos-gotchas.md`](docs/agents/macos-gotchas.md).
 - **Issue tracker (GitHub Issues on `odogono/Tempest-Collection` via `gh`):** read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
 - **Triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`):** read [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 - **Domain docs (`GLOSSARY.md` and `docs/adr/`):** read [`docs/agents/domain.md`](docs/agents/domain.md).

@@ -39,4 +39,6 @@ jobs:
         run: cmake --build build -j
 
       - name: Test
+        env:
+          DMG_NO_FINDER: "1"
         run: ctest --test-dir build --output-on-failure -j

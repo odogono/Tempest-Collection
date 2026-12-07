@@ -418,4 +418,20 @@ for lib in tempest_libretro.dylib vita3k_libretro.dylib libMoltenVK.dylib libsnd
   [ -f "$CACHE_APP/Contents/Frameworks/$lib" ] || fail "expected cached $lib bundled in Contents/Frameworks/"
 done
 
+# ---------------------------------------------------------------------------
+# 9. --out accepts space-separated and relative paths
+# ---------------------------------------------------------------------------
+echo "== Test 9: --out space-separated and relative path handling"
+REL_WORK="$TMP_ROOT/rel_work"
+mkdir -p "$REL_WORK"
+(
+  cd "$REL_WORK"
+  env "${COMMON_ENV[@]}" bash "$PKG" --skip-build --out "sub/RelTest.app" >/dev/null
+)
+[ -f "$REL_WORK/sub/RelTest.app/Contents/Info.plist" ] || fail "expected relative --out sub/RelTest.app to be packaged"
+if out="$(env "${COMMON_ENV[@]}" bash "$PKG" --skip-build --out 2>&1)"; then
+  fail "expected bare --out without value to fail"
+fi
+assert_contains "$out" "--out requires a destination path" "bare --out error message"
+
 echo "PASS: all macOS packaging signing and notarization tests passed"
