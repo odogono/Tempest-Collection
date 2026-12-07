@@ -1,4 +1,4 @@
-// macos_dock_identity.mm - Cocoa implementation of ADR 0005 (Accessory child Dock identity & forwarding).
+// macos_dock_identity.mm - Cocoa implementation of ADR 0006 (Accessory child Dock identity & forwarding).
 #ifdef __APPLE__
 
 #import <Cocoa/Cocoa.h>

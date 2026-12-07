@@ -83,18 +83,26 @@ def check_patches() -> list[str]:
             if not any(line.startswith("Subject: ") for line in lines[:20]):
                 errors.append(f"{rel}: missing 'Subject:' header")
 
-            # Every 'diff --git' block should carry a git 'index ' line (catches hand-edited patches).
+            # Every 'diff --git' block should carry a git metadata line (catches hand-edited patches).
             diff_indices = [i for i, line in enumerate(lines) if line.startswith("diff --git ")]
             if not diff_indices:
                 errors.append(f"{rel}: no 'diff --git' hunks found")
             for idx in diff_indices:
                 window = lines[idx + 1 : idx + 6]
                 if not any(
-                    w.startswith("index ") or w.startswith("new file mode ") or w.startswith("deleted file mode ")
+                    w.startswith((
+                        "index ",
+                        "new file mode ",
+                        "deleted file mode ",
+                        "old mode ",
+                        "new mode ",
+                        "similarity index ",
+                        "rename from ",
+                    ))
                     for w in window
                 ):
                     errors.append(
-                        f"{rel}:{idx + 1}: 'diff --git' block missing 'index ' header (regenerate with git format-patch)"
+                        f"{rel}:{idx + 1}: 'diff --git' block missing git format-patch metadata (regenerate with git format-patch)"
                     )
                     break
     return errors
@@ -114,7 +122,7 @@ def check_conflict_markers() -> list[str]:
         if not raw:
             continue
         rel = raw.decode("utf-8", errors="replace")
-        if rel.startswith("third_party/"):
+        if rel.startswith("third_party/patches/"):
             continue
         path = ROOT / rel
         if not path.is_file() or path.suffix.lower() in BINARY_SUFFIXES:

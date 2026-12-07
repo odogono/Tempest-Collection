@@ -33,16 +33,17 @@ python3 tools/check_repo_hygiene.py
 
 ## Shared prebuilt core cache across worktrees
 
-Fresh worktrees do not contain gitignored core builds (`tempest_libretro.dylib`, `vita3k_libretro.dylib`, `libMoltenVK.dylib`, `libsndfile.1.dylib`). Both `tools/build_macos.sh` and `tools/package_macos.sh` auto-discover prebuilt dylibs from:
+Fresh worktrees do not contain gitignored core builds (`tempest_libretro.dylib`, `vita3k_libretro.dylib`, `libMoltenVK.dylib`, `libsndfile.1.dylib`). Both scripts auto-discover prebuilt dylibs from:
 
 ```text
 ${TEMPEST_MACOS_CACHE:-$HOME/.cache/tempest-collection/macos}
 ```
 
-Precedence for each dylib:
-1. Explicit env override (`T81_CORE_PATH`, `TXK_CORE_PATH`, `TXK_MOLTENVK_PATH`, `LIBSNDFILE_PATH`)
-2. Local worktree build output (`third_party/mame-libretro/`, `build_vita3k/`, `build_libsndfile/`, `build/`)
-3. Shared cache (`$TEMPEST_MACOS_CACHE/<filename>`)
+- `tools/build_macos.sh` resolves the 3 emulator dylibs (`tempest_libretro.dylib`, and `vita3k_libretro.dylib` + `libMoltenVK.dylib` as a matched pair):
+  1. Explicit env override (`T81_CORE_PATH`, `TXK_CORE_PATH`, `TXK_MOLTENVK_PATH`)
+  2. Local checkout output (`third_party/mame-libretro/`, `build_vita3k/`)
+  3. Shared cache (`$TEMPEST_MACOS_CACHE/<filename>`)
+- `tools/package_macos.sh` resolves all 4 dylibs (including `libsndfile.1.dylib`), checking explicit env overrides (`*_PATH`), then local build outputs (`MAME_SRC_DIR`, `VITA3K_BUILD_DIR`, `LIBSNDFILE_BUILD_DIR`, `BUILD_DIR`), then `$TEMPEST_MACOS_CACHE` (and Homebrew last for `libsndfile`).
 
 Populate the cache once after building cores:
 

@@ -408,6 +408,7 @@ out="$(env -u T81_CORE_PATH -u TXK_CORE_PATH -u TXK_MOLTENVK_PATH -u LIBSNDFILE_
   MAME_SRC_DIR="$TMP_ROOT/nonexistent_mame" \
   VITA3K_SRC_DIR="$TMP_ROOT/nonexistent_vita3k" \
   VITA3K_BUILD_DIR="$TMP_ROOT/nonexistent_vita3k_build" \
+  LIBSNDFILE_BUILD_DIR="$TMP_ROOT/nonexistent_libsndfile" \
   TEMPEST_MACOS_CACHE="$CACHE_DIR" \
   bash "$PKG" --skip-build --out="$CACHE_APP" 2>&1)"
 assert_contains "$out" "Using cached MAME Tempest core:" "MAME core discovered from TEMPEST_MACOS_CACHE"
@@ -417,6 +418,25 @@ assert_contains "$out" "Using cached libsndfile:" "libsndfile discovered from TE
 for lib in tempest_libretro.dylib vita3k_libretro.dylib libMoltenVK.dylib libsndfile.1.dylib; do
   [ -f "$CACHE_APP/Contents/Frameworks/$lib" ] || fail "expected cached $lib bundled in Contents/Frameworks/"
 done
+
+# Verify local build outputs beat TEMPEST_MACOS_CACHE.
+LOCAL_MAME="$TMP_ROOT/local_mame"
+LOCAL_SNDFILE="$TMP_ROOT/local_libsndfile"
+mkdir -p "$LOCAL_MAME" "$LOCAL_SNDFILE"
+cp "$STUB_BUILD/tempest_libretro.dylib" "$LOCAL_MAME/tempest_libretro.dylib"
+cp "$STUB_BUILD/libsndfile.1.dylib" "$LOCAL_SNDFILE/libsndfile.1.dylib"
+LOCAL_PREF_APP="$TMP_ROOT/local_pref.app"
+out="$(env -u T81_CORE_PATH -u TXK_CORE_PATH -u TXK_MOLTENVK_PATH -u LIBSNDFILE_PATH \
+  BUILD_DIR="$CACHE_BUILD" \
+  MAME_SRC_DIR="$LOCAL_MAME" \
+  VITA3K_SRC_DIR="$TMP_ROOT/nonexistent_vita3k" \
+  VITA3K_BUILD_DIR="$TMP_ROOT/nonexistent_vita3k_build" \
+  LIBSNDFILE_BUILD_DIR="$LOCAL_SNDFILE" \
+  TEMPEST_MACOS_CACHE="$CACHE_DIR" \
+  bash "$PKG" --skip-build --out="$LOCAL_PREF_APP" 2>&1)"
+assert_not_contains "$out" "Using cached MAME Tempest core:" "local MAME core beats TEMPEST_MACOS_CACHE"
+assert_not_contains "$out" "Using cached libsndfile:" "local libsndfile beats TEMPEST_MACOS_CACHE"
+assert_contains "$out" "Using cached Vita3K core:" "Vita3K pair still falls back to TEMPEST_MACOS_CACHE"
 
 # ---------------------------------------------------------------------------
 # 9. --out accepts space-separated and relative paths

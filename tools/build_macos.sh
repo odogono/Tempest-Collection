@@ -66,19 +66,19 @@ if [ ! -d "$ROOT/third_party/SDL" ]; then
 fi
 
 # Fall back to shared prebuilt core cache when explicit env overrides and local builds are absent.
+# Resolve Vita3K + MoltenVK as a paired unit so a local core is never mixed with a cached MoltenVK.
 if [ -z "${T81_CORE_PATH:-}" ] && [ ! -f "$CORE_PATH" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$MAME_SRC_DIR" ]; }; then
   if [ -f "$MACOS_CACHE_DIR/tempest_libretro.dylib" ]; then
     CORE_PATH="$MACOS_CACHE_DIR/tempest_libretro.dylib"
+    echo "== Using cached MAME Tempest core: $CORE_PATH"
   fi
 fi
-if [ -z "${TXK_CORE_PATH:-}" ] && [ ! -f "$TXK_CORE" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$VITA3K_SRC_DIR" ]; }; then
-  if [ -f "$MACOS_CACHE_DIR/vita3k_libretro.dylib" ]; then
+if [ -z "${TXK_CORE_PATH:-}" ] && [ -z "${TXK_MOLTENVK_PATH:-}" ] && [ ! -f "$TXK_CORE" ] && [ ! -f "$TXK_MOLTENVK" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$VITA3K_SRC_DIR" ]; }; then
+  if [ -f "$MACOS_CACHE_DIR/vita3k_libretro.dylib" ] && [ -f "$MACOS_CACHE_DIR/libMoltenVK.dylib" ]; then
     TXK_CORE="$MACOS_CACHE_DIR/vita3k_libretro.dylib"
-  fi
-fi
-if [ -z "${TXK_MOLTENVK_PATH:-}" ] && [ ! -f "$TXK_MOLTENVK" ] && { [ "$SKIP_CORES" = "1" ] || [ ! -d "$VITA3K_SRC_DIR" ]; }; then
-  if [ -f "$MACOS_CACHE_DIR/libMoltenVK.dylib" ]; then
     TXK_MOLTENVK="$MACOS_CACHE_DIR/libMoltenVK.dylib"
+    echo "== Using cached Vita3K core: $TXK_CORE"
+    echo "== Using cached MoltenVK: $TXK_MOLTENVK"
   fi
 fi
 
